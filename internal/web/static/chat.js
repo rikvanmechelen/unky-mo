@@ -1120,7 +1120,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   let buildingHistory = false; // renderStep is building older steps (scroll-up)
   // Chrome and Firefox keep what's on screen in place when rows are built
   // above it (scroll anchoring), including a screenshot that decodes late.
-  // Safari has no scroll anchoring: there loadOlder shifts the position by
+  // Safari has no scroll anchoring: there keepAbove shifts the position by
   // hand, and nothing must anchor on top of that.
   const browserAnchors = typeof CSS !== "undefined" && CSS.supports("overflow-anchor", "auto");
   if (!browserAnchors) transcriptScroll.style.overflowAnchor = "none";
@@ -1146,6 +1146,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   // mountTail renders the active branch's last TRANSCRIPT_WINDOW.tailRows
   // rows, replacing whatever was mounted.
   function mountTail() {
+    cancelBuild();
     transcript.replaceChildren();
     toolCards.clear();
     previewed = null;
@@ -1157,21 +1158,73 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     transcript.appendChild(frag);
   }
 
-  // loadOlder builds about TRANSCRIPT_WINDOW.chunkRows rows of steps above
-  // the mounted ones, keeping what's on screen where it is.
-  function loadOlder() {
-    if (lo === 0) return;
-    const from = chunkBefore(stepRows, lo, TRANSCRIPT_WINDOW.chunkRows);
-    const frag = document.createDocumentFragment();
+  // Building older steps (scroll-up) happens in idle slices into a
+  // fragment, inserted in one go: building 150 rows at once was a 50–60 ms
+  // task on a desktop. build is the one in progress: steps[from…lo) are
+  // built up to k. buildGen cancels it when the window is remounted.
+  let build = null;
+  let buildGen = 0;
+
+  function startBuild(rows) {
+    const from = chunkBefore(stepRows, lo, rows);
+    build = { from, to: lo, k: from, frag: document.createDocumentFragment(), gen: ++buildGen };
+    scheduleSlice();
+  }
+
+  function cancelBuild() {
+    build = null;
+    buildGen++;
+  }
+
+  // buildSome renders steps of the build until the deadline (a time from
+  // performance.now(), or Infinity), and reports whether it's complete.
+  function buildSome(deadline) {
     buildingHistory = true;
     try {
-      for (let k = from; k < lo; k++) frag.appendChild(renderStep(steps[k]));
+      while (build.k < build.to && performance.now() < deadline) {
+        build.frag.appendChild(renderStep(steps[build.k]));
+        build.k++;
+      }
     } finally {
       buildingHistory = false;
     }
+    return build.k >= build.to;
+  }
+
+  function scheduleSlice() {
+    const gen = buildGen;
+    const run = (deadline) => {
+      if (!build || build.gen !== gen) return;
+      if (buildSome(deadline)) insertBuild(false);
+      else scheduleSlice();
+    };
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback((d) => run(performance.now() + Math.max(4, d.timeRemaining())), { timeout: 100 });
+    } else {
+      setTimeout(() => run(performance.now() + 6), 0);
+    }
+  }
+
+  // finishBuild completes the build now (the reader is at its edge).
+  function finishBuild() {
+    if (!build) return;
+    buildSome(Infinity);
+    insertBuild(true);
+  }
+
+  // insertBuild puts a complete build above the mounted steps. Without
+  // browser anchoring the shift it needs would stop a momentum scroll on
+  // iOS, so it waits for the scroll to settle unless urgent.
+  function insertBuild(urgent) {
+    if (!build || build.k < build.to) return;
+    if (!urgent && !browserAnchors && scrolling) return; // settleScroll inserts it
+    const { frag, from } = build;
+    build = null;
     const added = [...frag.children];
     keepAbove(() => transcript.prepend(frag), added);
     lo = from;
+    lastTop = transcriptScroll.scrollTop; // the shift isn't the reader's scroll
+    queueCheck();
   }
 
   // keepAbove runs change, which adds or removes rows above the viewport,
@@ -1211,20 +1264,64 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     setTimeout(() => ro.disconnect(), 5000);
   }
 
-  // Near the top of what's mounted, load more, until the top is far enough
-  // away (a chunk can be shorter than the screen).
+  // Scroll speed (px/ms, upward positive) lets a fling load further
+  // ahead; it drops to 0 when scrolling stops.
+  let speed = 0;
+  let lastTop = 0;
+  let lastScrollAt = 0;
+  let scrolling = false;
+  let settleTimer = 0;
+
+  function settleScroll() {
+    clearTimeout(settleTimer);
+    scrolling = false;
+    speed = 0;
+    if (build && build.k >= build.to) insertBuild(false);
+    queueCheck();
+  }
+
+  // checkWindow decides, once a frame at most, whether to build older steps.
   let windowFrame = 0;
+  function queueCheck() {
+    if (!windowFrame) windowFrame = requestAnimationFrame(checkWindow);
+  }
   function checkWindow() {
     windowFrame = 0;
     if (batching) return;
     const view = transcriptScroll.clientHeight;
     if (!view) return; // hidden (a closed dialog, the Overview)
-    let guard = 20;
-    while (lo > 0 && transcriptScroll.scrollTop < TRANSCRIPT_WINDOW.loadAhead * view && guard--) loadOlder();
+    const distTop = transcriptScroll.scrollTop;
+    const urgent = loadIsUrgent(distTop, view);
+    if (build) {
+      if (urgent) finishBuild();
+      return;
+    }
+    if (lo === 0) return;
+    const rows = planLoad({ distTop, viewport: view, speed, avgRow: avgRowPx() });
+    if (!rows) return;
+    startBuild(rows);
+    if (urgent) finishBuild();
   }
+
+  // avgRowPx is the mounted rows' average height.
+  function avgRowPx() {
+    let n = 0;
+    for (let k = lo; k < stepRows.length; k++) n += stepRows[k];
+    return n ? transcript.offsetHeight / n : 0;
+  }
+
   transcriptScroll.addEventListener("scroll", () => {
-    if (!windowFrame) windowFrame = requestAnimationFrame(checkWindow);
+    const now = performance.now();
+    const top = transcriptScroll.scrollTop;
+    speed = scrollSpeed(speed, lastTop - top, now - lastScrollAt);
+    lastTop = top;
+    lastScrollAt = now;
+    scrolling = true;
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(settleScroll, 150);
+    queueCheck();
   }, { passive: true });
+  transcriptScroll.addEventListener("scrollend", settleScroll);
 
   // fillLiveResults records msg's tool results and fills the cards already
   // built for them.
@@ -1297,6 +1394,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     steps = [];
     stepRows = [];
     lo = 0;
+    cancelBuild();
     previewed = null;
     transcript.replaceChildren();
   }

@@ -3,6 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart, chunkBefore,
+  TRANSCRIPT_WINDOW, scrollSpeed, planLoad, loadIsUrgent,
 } = require("../static/transcript-window-model.js");
 
 const prompt = (uuid, parentUuid, text = "hi") => ({ type: "user", uuid, parentUuid, message: { content: text } });
@@ -102,4 +103,47 @@ test("chunkBefore picks the older steps to build above lo", () => {
   assert.equal(chunkBefore(rows, 4, 100), 0, "not enough left: down to the first step");
   assert.equal(chunkBefore(rows, 0, 10), 0, "nothing above the first step");
   assert.equal(chunkBefore([0, 0, 1, 1], 3, 1), 2, "empty steps aren't pulled in for nothing");
+});
+
+test("scrollSpeed smooths px/ms, upward positive", () => {
+  assert.equal(scrollSpeed(0, 100, 10), 3, "0.3 of the 10 px/ms just seen");
+  assert.equal(scrollSpeed(3, 100, 10), 3 * 0.7 + 3);
+  assert.ok(scrollSpeed(0, -100, 10) < 0, "down is negative");
+  assert.equal(scrollSpeed(2, 50, 0), 2, "no time passed: unchanged");
+});
+
+test("planLoad: nothing far from the top at rest or scrolling down", () => {
+  const W = TRANSCRIPT_WINDOW;
+  assert.equal(planLoad({ distTop: 10 * 1000, viewport: 1000, speed: 0, avgRow: 40 }), 0);
+  assert.equal(planLoad({ distTop: 10 * 1000, viewport: 1000, speed: -5, avgRow: 40 }), 0);
+  assert.equal(planLoad({ distTop: 100, viewport: 0, speed: 0, avgRow: 40 }), 0, "hidden");
+  assert.equal(W.loadAhead, 3);
+});
+
+test("planLoad: a slow read near the top builds a chunk", () => {
+  const W = TRANSCRIPT_WINDOW;
+  // within loadAhead viewports: enough rows for loadAhead viewports, at least chunkRows
+  assert.equal(planLoad({ distTop: 2000, viewport: 1000, speed: 0, avgRow: 40 }), Math.max(W.chunkRows, 3000 / 40));
+  assert.equal(planLoad({ distTop: 1000, viewport: 400, speed: 0.1, avgRow: 40 }), W.chunkRows);
+});
+
+test("planLoad: a fling builds ahead of where it will be, capped", () => {
+  const W = TRANSCRIPT_WINDOW;
+  // 8 px/ms reaches 5,000 px in 625 ms < leadMs: load although it's 5 viewports away
+  const n = planLoad({ distTop: 5000, viewport: 1000, speed: 8, avgRow: 40 });
+  assert.equal(n, Math.min(W.maxChunkRows, Math.ceil((3000 + 8 * W.leadMs) / 40)));
+  assert.ok(n > W.chunkRows);
+  assert.equal(planLoad({ distTop: 5000, viewport: 1000, speed: 100, avgRow: 40 }), W.maxChunkRows);
+  assert.equal(planLoad({ distTop: 50000, viewport: 1000, speed: 8, avgRow: 40 }), 0, "too far to reach soon");
+});
+
+test("planLoad copes with no row height measured yet", () => {
+  assert.equal(planLoad({ distTop: 0, viewport: 1000, speed: 0, avgRow: 0 }), Math.max(TRANSCRIPT_WINDOW.chunkRows, Math.ceil(3000 / 40)));
+  assert.equal(planLoad({ distTop: 0, viewport: 1000, speed: 0, avgRow: NaN }), Math.max(TRANSCRIPT_WINDOW.chunkRows, Math.ceil(3000 / 40)));
+});
+
+test("loadIsUrgent within a viewport of the top", () => {
+  assert.ok(loadIsUrgent(500, 1000));
+  assert.ok(!loadIsUrgent(1500, 1000));
+  assert.ok(!loadIsUrgent(0, 0), "hidden");
 });

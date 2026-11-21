@@ -12,6 +12,10 @@ const TRANSCRIPT_WINDOW = {
   tailRows: 500, // mounted at the bottom
   chunkRows: 150, // built per load on scroll-up
   loadAhead: 3, // viewports: load when the mounted top is closer than this
+  leadMs: 700, // …or when the scroll speed would reach it within this
+  maxChunkRows: 400, // the most built per load (a fling)
+  speedAlpha: 0.3, // smoothing of scrollSpeed
+  fallbackRowPx: 40, // a row's height before any is measured
 };
 
 // parentOf follows a compaction boundary (a new root) back to the
@@ -95,6 +99,35 @@ function chunkBefore(rows, lo, target) {
   return 0;
 }
 
+// scrollSpeed folds a scroll of dy px (upward positive) over dt ms into the
+// smoothed speed, in px/ms.
+function scrollSpeed(prev, dy, dt) {
+  if (!(dt > 0)) return prev;
+  const a = TRANSCRIPT_WINDOW.speedAlpha;
+  return prev * (1 - a) + (dy / dt) * a;
+}
+
+// planLoad is how many rows to build above the mounted ones, or 0. distTop
+// is how far the viewport's top is from the mounted top (scrollTop), speed
+// the smoothed scrollSpeed, avgRow the mounted rows' average height.
+function planLoad({ distTop, viewport, speed, avgRow }) {
+  const W = TRANSCRIPT_WINDOW;
+  if (!(viewport > 0)) return 0;
+  const up = Math.max(0, speed || 0);
+  const near = distTop < W.loadAhead * viewport;
+  const soon = up > 0 && distTop / up < W.leadMs;
+  if (!near && !soon) return 0;
+  const row = avgRow > 0 ? avgRow : W.fallbackRowPx;
+  const rows = Math.ceil((W.loadAhead * viewport + up * W.leadMs) / row);
+  return Math.min(W.maxChunkRows, Math.max(W.chunkRows, rows));
+}
+
+// loadIsUrgent: the reader is about to reach the mounted top, so a build in
+// progress finishes now instead of in idle slices.
+function loadIsUrgent(distTop, viewport) {
+  return viewport > 0 && distTop < viewport;
+}
+
 if (typeof module === "object" && module.exports) {
-  module.exports = { TRANSCRIPT_WINDOW, parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart, chunkBefore };
+  module.exports = { TRANSCRIPT_WINDOW, parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart, chunkBefore, scrollSpeed, planLoad, loadIsUrgent };
 }

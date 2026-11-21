@@ -267,6 +267,30 @@ The plan as written:
 
 ## Step 3 in detail: predictive loading
 
+**As built**, as planned below, with these details:
+- `scrollSpeed`, `planLoad` and `loadIsUrgent` are in the model (Node tests).
+  `checkWindow` runs once a frame at most. It starts a build when
+  `planLoad` says so, and finishes it at once when `loadIsUrgent`.
+- `startBuild` / `buildSome` / `insertBuild`: slices run in `requestIdleCallback`
+  (a `setTimeout` loop with a 6 ms budget where there's none), and
+  `cancelBuild` (on `mountTail` and `clear`) drops a build in progress.
+- An insert sets `lastTop` afterwards, so the shift doesn't count as the
+  reader's scroll speed.
+- Only without browser anchoring does an insert wait for the scroll to
+  settle (150 ms without a scroll event, or `scrollend`).
+
+Measured headless on firmware: before, reading upward gave 50–60 ms long
+tasks on three of ten loads; now there are none (`PerformanceObserver`
+`longtask`). In an 8-second fling at 12 px/ms, at desktop size and at
+390×844 and with Safari emulated, the reader never reached the mounted top
+while history was still to come. The longest frame in a fling is 30–40 ms
+whether or not anything is inserted, so it's the scrolling and painting
+itself (headless, software rendering), not the window. A smaller
+`maxChunkRows` (250) didn't change it, so it stays 400. The climb still
+keeps the anchor row within 1 px.
+
+The plan as written:
+
 - `scrollSpeed`: on `scroll`, `v = Δpx / Δt` (upward positive), smoothed with an
   exponential moving average (α = 0.3) and reset to 0 after 150 ms without
   scroll events.
