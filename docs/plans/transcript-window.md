@@ -416,6 +416,10 @@ The plan as written:
   deferred insert), rotation mid-history, and a long-press selection across a
   release boundary. Safari was only emulated, by turning off
   `CSS.supports("overflow-anchor")` in headless Chrome.
+- **Android (Pixel 11 Pro, Chrome 157, over adb):** firmware loads with 499
+  rows and 13.3k nodes; a keystroke costs 2.2 ms median, 3.3 ms worst. The
+  scripted fling, rotation and selection runs weren't finished (the screen
+  slept); the user judged it good from using it.
 
 ### Where it ended up
 
