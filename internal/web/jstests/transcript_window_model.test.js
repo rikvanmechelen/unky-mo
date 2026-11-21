@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart, chunkBefore,
-  TRANSCRIPT_WINDOW, scrollSpeed, planLoad, loadIsUrgent, planRelease,
+  TRANSCRIPT_WINDOW, scrollSpeed, planLoad, loadIsUrgent, planRelease, chunkAfter, revealRange,
 } = require("../static/transcript-window-model.js");
 
 const prompt = (uuid, parentUuid, text = "hi") => ({ type: "user", uuid, parentUuid, message: { content: text } });
@@ -199,4 +199,19 @@ test("planRelease never drops the steps on screen, and does nothing hidden", () 
   assert.deepEqual(planRelease({ rows, box: (i) => boxes[i], viewTop: 1000, viewBottom: 2000, viewport }), { above: 0, below: 1 }, "the step holding the viewport stays");
   assert.deepEqual(planRelease({ rows, box: (i) => boxes[i], viewTop: 0, viewBottom: 0, viewport: 0 }), { above: 0, below: 0 });
   assert.deepEqual(planRelease({ rows: [], box: () => null, viewTop: 0, viewBottom: 1000, viewport }), { above: 0, below: 0 });
+});
+
+test("chunkAfter is where steps from `from` add at least target rows", () => {
+  const rows = [1, 1, 3, 1, 2, 1];
+  assert.equal(chunkAfter(rows, 0, 1), 1);
+  assert.equal(chunkAfter(rows, 1, 3), 3, "1 + 3 reaches 3: steps 1 and 2");
+  assert.equal(chunkAfter(rows, 3, 100), 6, "not enough left: to the end");
+  assert.equal(chunkAfter(rows, 6, 5), 6, "nothing after the last step");
+});
+
+test("revealRange mounts about `around` rows on each side of a step", () => {
+  const rows = new Array(1000).fill(1);
+  assert.deepEqual(revealRange(rows, 500, 150), { from: 350, to: 651 });
+  assert.deepEqual(revealRange(rows, 10, 150), { from: 0, to: 161 }, "near the start");
+  assert.deepEqual(revealRange(rows, 995, 150), { from: 845, to: 1000 }, "near the end");
 });

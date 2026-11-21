@@ -395,6 +395,37 @@ The plan as written:
 
 ## Step 5 in detail: reveal, other views, tuning, docs
 
+**As built**:
+- **`reveal(uuid)`.** When the turn isn't mounted, it mounts `revealRange` (150
+  rows each side, Node-tested with `chunkAfter`) as history: no card in it
+  takes the preview, and the real newest diff keeps `previewedId`. Checked
+  headless by calling `view.reveal` from a breakpoint in the chat's stream
+  listener: an old prompt of the synthetic session is mounted with 191 rows,
+  visible and flashed, and an unknown uuid returns false. A turn arriving
+  meanwhile counts on "Jump to latest", which returns to the tail with the
+  preview.
+- **The subagent dialog** now batches like the chat: `beginBatch` on open,
+  `endBatch` on the stream's `caught-up`, with the ghost in between. A
+  synthetic 800-row subagent opens with 500 rows at the bottom and loads back
+  to its first prompt on scroll.
+- **Constants unchanged** after measuring (`maxChunkRows` 250 vs 400 made no
+  difference).
+- **Docs:** the reference's chat view entry, CLAUDE.md's reading list and
+  `.claude/rules/testing.md`.
+- **Still open: a real phone.** Momentum flings through history on iOS (the
+  deferred insert), rotation mid-history, and a long-press selection across a
+  release boundary. Safari was only emulated, by turning off
+  `CSS.supports("overflow-anchor")` in headless Chrome.
+
+### Where it ended up
+
+| session | rows mounted | DOM nodes | keystroke idle | keystroke streaming | scroll p90 |
+|---|---|---|---|---|---|
+| kids_com [app] | 492 (was 1,563) | 17.6k (was 31.8k) | 0.2 ms (was 87) | 0.5 ms (was 87) | 17 ms |
+| kids_com [firmware] | 499 (was 1,875) | 13.3k (was 39.0k) | 0.3 ms (was 146) | 0.6 ms (was 145) | 17 ms (was 145) |
+
+The plan as written:
+
 - `reveal(uuid)`: find the step on the active branch whose line has that uuid
   (false if none, as today). If mounted, scroll as today. Otherwise remount
   `[step − 150 rows, step + 150 rows)` (`hi < end`, so the pill shows), then

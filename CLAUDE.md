@@ -70,7 +70,7 @@ Each line names the part and where its full description is.
 - **Multi-session, cleanup, lift** — `.claude/rules/session-lifecycle.md`. A lift moves the JSONL and the session's folder (subagents).
 - **TUI keys and prompts** — `.claude/rules/tui-interaction.md`. Every prompt is yes/no (`[y/N]`, enter cancels), a menu (`withCancel`), or free text.
 - **Startup checks, web TLS, the installed app** — the reference's Architecture bullets; `docs/plans/pwa.md`.
-- **Chat view, composer, attachments, queued messages** — the reference's "Web dashboard" bullet and its "Composer" section; `docs/plans/composer-drafts.md`, `file-attachments.md`, `queued-messages.md`, `transcript-load.md`, `message-envelopes.md`.
+- **Chat view, composer, attachments, queued messages** — the reference's "Web dashboard" bullet and its "Composer" section; `docs/plans/composer-drafts.md`, `file-attachments.md`, `queued-messages.md`, `transcript-load.md`, `transcript-window.md`, `message-envelopes.md`.
 - **Editor tabs, review comments** — the reference's "Editor tabs" section; `docs/plans/web-editor.md`.
 - **Overview, reviewer view, Git log selection** — the reference's `internal/web/` entry under Key Packages; `docs/plans/change-overview.md`, `overview-explorer.md`, `commit-selection.md`, `inspector-full-file.md`.
 - **Architecture checks and call graph** — the sub-bullets of that entry, "Engine" to "Shared rules"; `docs/plans/architecture-languages.md`, `call-graph.md`, `rails.md`.

@@ -101,6 +101,21 @@ function chunkBefore(rows, lo, target) {
   return 0;
 }
 
+// chunkAfter is the end (exclusive) of the steps from `from` that add at
+// least target rows.
+function chunkAfter(rows, from, target) {
+  let sum = 0;
+  let k = from;
+  while (k < rows.length && sum < target) sum += rows[k++];
+  return k;
+}
+
+// revealRange is the steps to mount to show step k with about `around`
+// rows on each side (the Overview jumping to an old turn).
+function revealRange(rows, k, around) {
+  return { from: chunkBefore(rows, k, around), to: chunkAfter(rows, k + 1, around) };
+}
+
 // scrollSpeed folds a scroll of dy px (upward positive) over dt ms into the
 // smoothed speed, in px/ms.
 function scrollSpeed(prev, dy, dt) {
@@ -155,5 +170,5 @@ function planRelease({ rows, box, viewTop, viewBottom, viewport }) {
 }
 
 if (typeof module === "object" && module.exports) {
-  module.exports = { TRANSCRIPT_WINDOW, parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart, chunkBefore, scrollSpeed, planLoad, loadIsUrgent, planRelease };
+  module.exports = { TRANSCRIPT_WINDOW, parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart, chunkBefore, scrollSpeed, planLoad, loadIsUrgent, planRelease, chunkAfter, revealRange };
 }

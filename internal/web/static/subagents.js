@@ -89,6 +89,11 @@ function createSubagents(strip, { bashChanges, onOpenDiff } = {}) {
     fillDialogHead();
     const stream = new EventSource(authURL(`/api/sessions/${encodeURIComponent(windowID)}/subagents/${encodeURIComponent(id)}/transcript`));
     dlgStream = stream;
+    // Like the chat: the backlog is recorded, then its tail mounted at once.
+    view.beginBatch();
+    stream.addEventListener("caught-up", () => {
+      if (dlgStream === stream) view.endBatch();
+    });
     stream.addEventListener("transcript", (e) => {
       if (dlgStream !== stream) return;
       let line;

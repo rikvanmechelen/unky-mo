@@ -1207,8 +1207,10 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     }
   }
 
-  // mount renders steps[from…to), replacing whatever was mounted.
-  function mount(from, to) {
+  // mount renders steps[from…to), replacing whatever was mounted. history
+  // (a range away from the end) builds them as history: none of its cards
+  // takes the preview.
+  function mount(from, to, history = false) {
     cancelBuild();
     transcript.replaceChildren();
     toolCards.clear();
@@ -1216,7 +1218,12 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     lo = from;
     hi = to;
     const frag = document.createDocumentFragment();
-    for (let k = lo; k < hi; k++) frag.appendChild(renderStep(steps[k]));
+    buildingHistory = history;
+    try {
+      for (let k = lo; k < hi; k++) frag.appendChild(renderStep(steps[k]));
+    } finally {
+      buildingHistory = false;
+    }
     const added = [...frag.children];
     transcript.appendChild(frag);
     if (!browserAnchors) followLateGrowth(added); // a screenshot decoding above the bottom
@@ -1255,17 +1262,9 @@ function createTranscriptView(container, scrollEl, opts = {}) {
 
   function startBuild(rows, up) {
     const from = up ? chunkBefore(stepRows, lo, rows) : hi;
-    const to = up ? lo : Math.min(steps.length, tailEnd(hi, rows));
+    const to = up ? lo : chunkAfter(stepRows, hi, rows);
     build = { up, from, to, k: from, frag: document.createDocumentFragment(), gen: ++buildGen };
     scheduleSlice();
-  }
-
-  // tailEnd is where steps from `from` add at least rows rows.
-  function tailEnd(from, rows) {
-    let sum = 0;
-    let k = from;
-    while (k < steps.length && sum < rows) sum += stepRows[k++];
-    return k;
   }
 
   function cancelBuild() {
@@ -1576,8 +1575,16 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   }
 
   // reveal scrolls to the prompt with transcript line uuid and flashes it.
-  // It's false when that prompt isn't on the branch shown.
+  // It's false when that prompt isn't on the branch shown. A prompt outside
+  // the mounted steps gets the steps around it mounted instead.
   function reveal(uuid) {
+    const k = steps.findIndex((i) => messages[i].uuid === uuid);
+    if (k < 0) return false;
+    if (k < lo || k >= hi) {
+      const r = revealRange(stepRows, k, TRANSCRIPT_WINDOW.chunkRows);
+      mount(r.from, r.to, true);
+      stuck = false;
+    }
     const node = [...transcript.querySelectorAll(".msg-user[data-uuid]")].find((n) => n.dataset.uuid === uuid);
     if (!node) return false;
     node.scrollIntoView({ block: "center" });
