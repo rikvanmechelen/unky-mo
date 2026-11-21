@@ -7,6 +7,13 @@
 // card from it when the card is built, so any step renders by itself, in
 // any order.
 
+// The window's sizes, in rows (a step's estimateRows) and viewport heights.
+const TRANSCRIPT_WINDOW = {
+  tailRows: 500, // mounted at the bottom
+  chunkRows: 150, // built per load on scroll-up
+  loadAhead: 3, // viewports: load when the mounted top is closer than this
+};
+
 // parentOf follows a compaction boundary (a new root) back to the
 // conversation it summarises, so compacting doesn't hide earlier history.
 function parentOf(msg) {
@@ -77,6 +84,17 @@ function tailStart(rows, target) {
   return 0;
 }
 
+// chunkBefore is where to start building older steps so that the ones
+// before lo add at least target rows.
+function chunkBefore(rows, lo, target) {
+  let sum = 0;
+  for (let i = lo - 1; i >= 0; i--) {
+    sum += rows[i];
+    if (sum >= target) return i;
+  }
+  return 0;
+}
+
 if (typeof module === "object" && module.exports) {
-  module.exports = { parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart };
+  module.exports = { TRANSCRIPT_WINDOW, parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart, chunkBefore };
 }

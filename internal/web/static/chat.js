@@ -665,12 +665,11 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   // server says it has caught up.
   // While the backlog streams in (seconds for a long session), a ghost of a
   // conversation stands in for the hidden transcript.
+  // While batching, lines are only recorded; endBatch mounts the tail.
   let batching = false;
-  let batchDirty = false; // a branch switch inside the batch: re-render once at the end
   let ghost = null;
   function beginBatch() {
     batching = true;
-    batchDirty = false;
     transcript.style.display = "none";
     ghost?.remove();
     ghost = transcriptGhost();
@@ -678,8 +677,8 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   }
   function endBatch() {
     if (!batching) return;
-    if (batchDirty) rerenderActiveBranch();
     batching = false;
+    mountTail();
     ghost?.remove();
     ghost = null;
     transcript.style.display = "";
@@ -883,7 +882,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     }
     const card = el("div", { class: "tool-card" }, [head, body]);
     const entry = {
-      card, body, action, name: block.name, rawInput: block.input, id: block.id, seq,
+      card, body, action, name: block.name, rawInput: block.input, id: block.id, seq, historical: buildingHistory,
       input: block.name === "Bash" && typeof block.input?.command === "string"
         ? renderCommand(block.input.command)
         : el("pre", { text: JSON.stringify(block.input, null, 2) }),
@@ -925,7 +924,10 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   // Like Claude Code's terminal, the most recent edit's diff (or command's
   // output) is shown open, in a height-capped preview, until a newer one
   // replaces it. A card you've toggled yourself is left alone.
+  // A card built on scroll-up (historical) is never the newest: it never
+  // takes the preview.
   function previewToolCard(entry) {
+    if (entry.historical) return;
     if (previewed && previewed !== entry) setCardOpen(previewed, false);
     previewed = entry;
     setCardOpen(entry, true, true);
@@ -1111,7 +1113,17 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   // steps are the indexes into messages of the active branch's rows
   // (transcript-window-model.js); each renders into its own wrapper, a
   // display: contents div, so a step's rows can be built or removed at once.
+  // Only steps[lo…] are mounted: the tail, plus what scrolling up loaded.
   let steps = [];
+  let stepRows = []; // estimateRows of each step
+  let lo = 0;
+  let buildingHistory = false; // renderStep is building older steps (scroll-up)
+  // Chrome and Firefox keep what's on screen in place when rows are built
+  // above it (scroll anchoring), including a screenshot that decodes late.
+  // Safari has no scroll anchoring: there loadOlder shifts the position by
+  // hand, and nothing must anchor on top of that.
+  const browserAnchors = typeof CSS !== "undefined" && CSS.supports("overflow-anchor", "auto");
+  if (!browserAnchors) transcriptScroll.style.overflowAnchor = "none";
 
   function renderStep(index) {
     const wrap = el("div", { class: "t-step" });
@@ -1124,10 +1136,95 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     return wrap;
   }
 
+  // appendStep adds a live line's step at the bottom.
   function appendStep(index) {
     steps.push(index);
+    stepRows.push(estimateRows(messages[index]));
     transcript.appendChild(renderStep(index));
   }
+
+  // mountTail renders the active branch's last TRANSCRIPT_WINDOW.tailRows
+  // rows, replacing whatever was mounted.
+  function mountTail() {
+    transcript.replaceChildren();
+    toolCards.clear();
+    previewed = null;
+    steps = stepsFor(messages, activeChain(nodes, leaf));
+    stepRows = steps.map((i) => estimateRows(messages[i]));
+    lo = tailStart(stepRows, TRANSCRIPT_WINDOW.tailRows);
+    const frag = document.createDocumentFragment();
+    for (let k = lo; k < steps.length; k++) frag.appendChild(renderStep(steps[k]));
+    transcript.appendChild(frag);
+  }
+
+  // loadOlder builds about TRANSCRIPT_WINDOW.chunkRows rows of steps above
+  // the mounted ones, keeping what's on screen where it is.
+  function loadOlder() {
+    if (lo === 0) return;
+    const from = chunkBefore(stepRows, lo, TRANSCRIPT_WINDOW.chunkRows);
+    const frag = document.createDocumentFragment();
+    buildingHistory = true;
+    try {
+      for (let k = from; k < lo; k++) frag.appendChild(renderStep(steps[k]));
+    } finally {
+      buildingHistory = false;
+    }
+    const added = [...frag.children];
+    keepAbove(() => transcript.prepend(frag), added);
+    lo = from;
+  }
+
+  // keepAbove runs change, which adds or removes rows above the viewport,
+  // keeping what's on screen in place. Browser anchoring does this, except
+  // at the very top (there's nothing above to anchor to). added are the
+  // step wrappers change inserts.
+  function keepAbove(change, added = []) {
+    if (browserAnchors && transcriptScroll.scrollTop > 0) {
+      change();
+      return;
+    }
+    const before = transcriptScroll.scrollHeight;
+    change();
+    transcriptScroll.scrollTop += transcriptScroll.scrollHeight - before;
+    if (!browserAnchors) followLateGrowth(added);
+  }
+
+  // followLateGrowth (no browser anchoring) keeps the position while rows
+  // just built above the viewport finish sizing: a pasted screenshot
+  // decodes after the shift above was measured.
+  function followLateGrowth(wrappers) {
+    const rows = wrappers.flatMap((w) => [...w.children]);
+    if (!rows.length || typeof ResizeObserver === "undefined") return;
+    const sizes = new Map(rows.map((r) => [r, r.offsetHeight]));
+    const ro = new ResizeObserver(() => {
+      const top = transcriptScroll.getBoundingClientRect().top;
+      let delta = 0;
+      for (const [r, h] of sizes) {
+        const now = r.offsetHeight;
+        if (now === h) continue;
+        sizes.set(r, now);
+        if (r.getBoundingClientRect().bottom <= top + (now - h)) delta += now - h;
+      }
+      if (delta) transcriptScroll.scrollTop += delta;
+    });
+    for (const r of rows) ro.observe(r);
+    setTimeout(() => ro.disconnect(), 5000);
+  }
+
+  // Near the top of what's mounted, load more, until the top is far enough
+  // away (a chunk can be shorter than the screen).
+  let windowFrame = 0;
+  function checkWindow() {
+    windowFrame = 0;
+    if (batching) return;
+    const view = transcriptScroll.clientHeight;
+    if (!view) return; // hidden (a closed dialog, the Overview)
+    let guard = 20;
+    while (lo > 0 && transcriptScroll.scrollTop < TRANSCRIPT_WINDOW.loadAhead * view && guard--) loadOlder();
+  }
+  transcriptScroll.addEventListener("scroll", () => {
+    if (!windowFrame) windowFrame = requestAnimationFrame(checkWindow);
+  }, { passive: true });
 
   // fillLiveResults records msg's tool results and fills the cards already
   // built for them.
@@ -1143,6 +1240,10 @@ function createTranscriptView(container, scrollEl, opts = {}) {
       if (msg.type === "link" || msg.type === "queue-operation") return;
       messages.push(msg);
       const index = messages.length - 1;
+      if (batching) {
+        for (const r of toolResultsOf(msg)) results.set(r.id, r);
+        return;
+      }
       withPin(() => {
         fillLiveResults(msg);
         if (estimateRows(msg)) appendStep(index);
@@ -1156,6 +1257,12 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     if (!isLink) messages.push(msg);
     const index = messages.length - 1;
 
+    if (batching) {
+      // Only recorded: endBatch mounts the tail of the branch.
+      for (const r of toolResultsOf(msg)) results.set(r.id, r);
+      if (leaf === null || parent === leaf || !isToolResultOnly(msg)) leaf = msg.uuid;
+      return;
+    }
     if (leaf === null || parent === leaf) {
       // Continues the active branch.
       leaf = msg.uuid;
@@ -1173,17 +1280,8 @@ function createTranscriptView(container, scrollEl, opts = {}) {
       // A new branch (edited/resubmitted prompt, rewind): show it instead.
       leaf = msg.uuid;
       for (const r of toolResultsOf(msg)) results.set(r.id, r);
-      if (batching) batchDirty = true;
-      else withPin(rerenderActiveBranch);
+      withPin(mountTail);
     }
-  }
-
-  function rerenderActiveBranch() {
-    transcript.replaceChildren();
-    toolCards.clear();
-    previewed = null;
-    steps = [];
-    for (const i of stepsFor(messages, activeChain(nodes, leaf))) appendStep(i);
   }
 
   function clear() {
@@ -1197,6 +1295,8 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     toolCards.clear();
     results.clear();
     steps = [];
+    stepRows = [];
+    lo = 0;
     previewed = null;
     transcript.replaceChildren();
   }

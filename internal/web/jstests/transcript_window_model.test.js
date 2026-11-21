@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart,
+  parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart, chunkBefore,
 } = require("../static/transcript-window-model.js");
 
 const prompt = (uuid, parentUuid, text = "hi") => ({ type: "user", uuid, parentUuid, message: { content: text } });
@@ -93,4 +93,13 @@ test("tailStart picks where the last N rows begin", () => {
   assert.equal(tailStart(rows, 100), 0, "fewer rows than the tail: everything");
   assert.equal(tailStart([], 10), 0);
   assert.equal(tailStart([0, 0, 1], 1), 2, "steps that draw nothing aren't pulled in");
+});
+
+test("chunkBefore picks the older steps to build above lo", () => {
+  const rows = [1, 1, 3, 1, 2, 1];
+  assert.equal(chunkBefore(rows, 4, 1), 3);
+  assert.equal(chunkBefore(rows, 4, 4), 2, "1 + 3 reaches 4");
+  assert.equal(chunkBefore(rows, 4, 100), 0, "not enough left: down to the first step");
+  assert.equal(chunkBefore(rows, 0, 10), 0, "nothing above the first step");
+  assert.equal(chunkBefore([0, 0, 1, 1], 3, 1), 2, "empty steps aren't pulled in for nothing");
 });

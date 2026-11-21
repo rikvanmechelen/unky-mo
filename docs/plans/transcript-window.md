@@ -214,6 +214,33 @@ The plan as written:
 
 ## Step 2 in detail: mount the tail, load older steps on demand
 
+**As built**, with three changes from the plan below:
+- **Scroll anchoring is the browser's where it exists.** The plan's manual shift
+  with `overflow-anchor: none` everywhere moved the page by 160 px on one load
+  of firmware. The cause: a prompt with a pasted screenshot sizes its
+  thumbnail when the `data:` image decodes, after the shift was measured.
+  Chrome's and Firefox's own anchoring handles that and anything else that
+  sizes late, so `keepAbove` leaves them to it. It shifts by hand only where
+  there's no anchoring: in Safari, and at `scrollTop` 0, where nothing above
+  the viewport is there to anchor to. In Safari a `ResizeObserver` on the rows
+  just built (`followLateGrowth`, 5 s) adds any growth above the viewport.
+- **No sentinel or `IntersectionObserver`.** A rAF-throttled scroll handler
+  (`checkWindow`) loads while `scrollTop < loadAhead` viewports. That also
+  covers a chunk shorter than the screen (it loops). An empty sentinel row
+  would have added a flex `gap` at the top.
+- **No "Start of the conversation" marker.** The first prompt reads as the
+  start.
+
+Checked headless on three live sessions, reading upward a viewport at a time
+and jumping straight from the bottom to the top. Emulating Safari (overriding
+`CSS.supports("overflow-anchor")`) and with browser anchoring, the row at the
+top of the viewport moves under 1 px across every load. The idle app session,
+fully loaded by scrolling, gives the old build's exact row fingerprint.
+Firmware mounts 500 rows (14k DOM nodes, was 39k), and a keystroke while
+streaming costs 0.8 ms (1.8 after step 0).
+
+The plan as written:
+
 - During the replay (`beginBatch` … `endBatch`), `onLine` only records lines:
   `nodes`, `messages`, the index. No DOM. This alone should cut a switch's
   main-thread time, which today builds the whole history hidden.
