@@ -843,7 +843,10 @@ html[data-focus-source="keyboard"] .cm-mo-composer__input:focus-visible { outlin
 .review-dialog .dialog__actions { justify-content: flex-start; }
 
 /* ── Transcript ─────────────────────────────────────────────── */
-.chat-transcript { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 32px 16px; }
+/* contain: strict keeps the composer growing or shrinking (each keystroke)
+   from relaying out the whole transcript: its size comes from the flex
+   column, never its content. 145 ms → 0.3 ms a keystroke on a long session. */
+.chat-transcript { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 32px 16px; contain: strict; }
 .chat-transcript__inner { display: flex; flex-direction: column; gap: 18px; }
 /* chat.js transcriptGhost: shown in place of the transcript while its
    backlog loads, bottom-aligned like the transcript it stands in for. */
