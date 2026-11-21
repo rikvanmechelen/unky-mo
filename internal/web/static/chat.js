@@ -637,7 +637,9 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   let leaf = null;
   const toolCards = new Map(); // tool_use_id -> {card, body, ...} — persists across messages
   let previewed = null; // the toolCards entry currently auto-opened by previewToolCard
-  let cardSeq = 0; // tool cards in transcript order, so a late change never previews an older card
+  const results = new Map(); // tool_use_id -> {block, toolUseResult}: every result seen, for cards built later
+  // sink is where the renderers append rows: the step being rendered.
+  let sink = transcript;
   if (opts.bashChanges) opts.bashChanges.subscribe(() => withPin(() => toolCards.forEach(applyBashChange)));
 
   // Auto-scroll only follows new content if the viewport was already pinned
@@ -692,7 +694,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   // queued marks a message Claude read in the middle of a turn.
   function appendBubble(kind, text, images = [], uuid = "", { segments = null, queued = false } = {}) {
     if (kind === "meta") {
-      transcript.appendChild(el("div", { class: "msg-system" }, [
+      sink.appendChild(el("div", { class: "msg-system" }, [
         el("span", { class: "msg-system__text", text }),
         el("span", { class: "msg-system__rule" }),
       ]));
@@ -705,7 +707,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
         return btn;
       });
       const parts = segments ? userSegments(segments) : text ? [document.createTextNode(text)] : [];
-      transcript.appendChild(el("div", { class: "msg-user", ...(uuid ? { "data-uuid": uuid } : {}) }, [
+      sink.appendChild(el("div", { class: "msg-user", ...(uuid ? { "data-uuid": uuid } : {}) }, [
         el("span", { class: "msg-user__label", text: userLabel }),
         ...(parts.length ? [el("div", { class: "msg-user__text" }, parts)] : []),
         ...(thumbs.length ? [el("div", { class: "msg-user__images" }, thumbs)] : []),
@@ -713,7 +715,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
       ]));
       return;
     }
-    transcript.appendChild(el("div", { class: "msg-assistant" }, [renderMarkdown(text)]));
+    sink.appendChild(el("div", { class: "msg-assistant" }, [renderMarkdown(text)]));
   }
 
   // Teammate colours (from the team config) mapped onto the MoMA palette.
@@ -765,7 +767,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
       body.hidden = !body.hidden;
       action.textContent = body.hidden ? "Show" : "Hide";
     }));
-    transcript.appendChild(el("div", { class: `tool-card msg-teammate ${extraClass}`.trim() }, [toggle, body]));
+    sink.appendChild(el("div", { class: `tool-card msg-teammate ${extraClass}`.trim() }, [toggle, body]));
   }
 
   const firstLine = (s) => (s || "").split("\n").map((l) => l.trim()).find(Boolean) || "";
@@ -811,7 +813,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
       }));
       card.appendChild(more);
     }
-    transcript.appendChild(card);
+    sink.appendChild(card);
   }
 
   const humanizeTag = (tag) => {
@@ -858,7 +860,9 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     }
   }
 
-  function appendToolUse(block, cwd) {
+  // seq orders cards by their place in the transcript (not by when they
+  // were built), so a late change never previews an older card.
+  function appendToolUse(block, cwd, seq) {
     const detail = toolSummaryDetail(block, cwd);
     const body = el("div", { class: "tool-card__body" });
     body.style.display = "none";
@@ -879,7 +883,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     }
     const card = el("div", { class: "tool-card" }, [head, body]);
     const entry = {
-      card, body, action, name: block.name, rawInput: block.input, id: block.id, seq: ++cardSeq,
+      card, body, action, name: block.name, rawInput: block.input, id: block.id, seq,
       input: block.name === "Bash" && typeof block.input?.command === "string"
         ? renderCommand(block.input.command)
         : el("pre", { text: JSON.stringify(block.input, null, 2) }),
@@ -894,8 +898,11 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     });
 
     toolCards.set(block.id, entry);
-    transcript.appendChild(card);
+    sink.appendChild(card);
     if (opts.onToolCard) opts.onToolCard(entry, block);
+    // Its result may already be in: a step rendered after the fact.
+    const r = results.get(block.id);
+    if (r) fillToolResult(r.block, r.toolUseResult);
   }
 
   function setCardOpen(entry, open, preview = false) {
@@ -977,7 +984,10 @@ function createTranscriptView(container, scrollEl, opts = {}) {
 
   function fillToolResult(block, toolUseResult) {
     const entry = toolCards.get(block.tool_use_id);
-    if (!entry) return; // result for a tool_use we never saw (e.g. truncated backlog) — drop silently
+    // A result for a tool_use we never saw (e.g. truncated backlog), or one
+    // whose card isn't built: dropped (the card fills itself when built).
+    if (!entry || entry.resulted) return;
+    entry.resulted = true;
     const { card, body } = entry;
 
     if (block.is_error || (toolUseResult && typeof toolUseResult === "object" && toolUseResult.toolDenialKind)) {
@@ -1046,11 +1056,16 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     }
   }
 
-  function renderMessage(msg) {
+  // renderMessage draws msg's rows into sink. index is msg's place in
+  // messages (transcript order). Tool results aren't drawn here: a card
+  // fills itself from results when it's built, and fillLiveResults fills
+  // the cards already built when a result arrives.
+  function renderMessage(msg, index) {
     if (msg.type === "assistant") {
-      for (const block of msg.message?.content || []) {
+      const content = msg.message?.content || [];
+      for (const [k, block] of content.entries()) {
         if (block.type === "text") appendBubble("assistant", block.text);
-        else if (block.type === "tool_use") appendToolUse(block, msg.cwd);
+        else if (block.type === "tool_use") appendToolUse(block, msg.cwd, index + k / 1000);
         // thinking blocks: skipped — empty in practice, nothing to show
       }
       return;
@@ -1076,11 +1091,6 @@ function createTranscriptView(container, scrollEl, opts = {}) {
         appendDescribed(describeUserString(msg, content), [], msg.uuid);
         return;
       }
-      for (const block of content || []) {
-        if (block.type === "tool_result") {
-          fillToolResult(block, msg.toolUseResult);
-        }
-      }
       // A prompt with pasted images is an array of text + image blocks.
       const text = (content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
       const images = (content || []).map(imageSrc).filter(Boolean);
@@ -1098,20 +1108,45 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     return `data:${src.media_type};base64,${src.data}`;
   }
 
-  // parentOf follows a compaction boundary (a new root) back to the
-  // conversation it summarises, so compacting doesn't hide earlier history.
-  function parentOf(msg) {
-    return msg.parentUuid ?? msg.logicalParentUuid ?? null;
+  // steps are the indexes into messages of the active branch's rows
+  // (transcript-window-model.js); each renders into its own wrapper, a
+  // display: contents div, so a step's rows can be built or removed at once.
+  let steps = [];
+
+  function renderStep(index) {
+    const wrap = el("div", { class: "t-step" });
+    sink = wrap;
+    try {
+      renderMessage(messages[index], index);
+    } finally {
+      sink = transcript;
+    }
+    return wrap;
   }
 
-  function isToolResultOnly(msg) {
-    const c = msg.type === "user" && msg.message?.content;
-    return Array.isArray(c) && c.length > 0 && c.every((b) => b.type === "tool_result");
+  function appendStep(index) {
+    steps.push(index);
+    transcript.appendChild(renderStep(index));
+  }
+
+  // fillLiveResults records msg's tool results and fills the cards already
+  // built for them.
+  function fillLiveResults(msg) {
+    for (const r of toolResultsOf(msg)) {
+      results.set(r.id, r);
+      fillToolResult(r.block, r.toolUseResult);
+    }
   }
 
   function onLine(msg) {
     if (!msg.uuid) {
-      if (msg.type !== "link" && msg.type !== "queue-operation") withPin(() => renderMessage(msg));
+      if (msg.type === "link" || msg.type === "queue-operation") return;
+      messages.push(msg);
+      const index = messages.length - 1;
+      withPin(() => {
+        fillLiveResults(msg);
+        if (estimateRows(msg)) appendStep(index);
+      });
       return;
     }
     if (nodes.has(msg.uuid)) return; // replayed by an EventSource reconnect
@@ -1119,32 +1154,36 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     nodes.set(msg.uuid, parent);
     const isLink = msg.type === "link";
     if (!isLink) messages.push(msg);
+    const index = messages.length - 1;
 
     if (leaf === null || parent === leaf) {
       // Continues the active branch.
       leaf = msg.uuid;
-      if (!isLink) withPin(() => renderMessage(msg));
+      if (!isLink) {
+        withPin(() => {
+          fillLiveResults(msg);
+          if (estimateRows(msg)) appendStep(index);
+        });
+      }
     } else if (isToolResultOnly(msg)) {
       // A parallel tool call's result hangs off an earlier assistant line;
       // it fills that call's card without moving the branch.
-      withPin(() => renderMessage(msg));
+      withPin(() => fillLiveResults(msg));
     } else {
       // A new branch (edited/resubmitted prompt, rewind): show it instead.
       leaf = msg.uuid;
+      for (const r of toolResultsOf(msg)) results.set(r.id, r);
       if (batching) batchDirty = true;
       else withPin(rerenderActiveBranch);
     }
   }
 
   function rerenderActiveBranch() {
-    const chain = new Set();
-    for (let u = leaf; u && !chain.has(u); u = nodes.get(u)) chain.add(u);
     transcript.replaceChildren();
     toolCards.clear();
     previewed = null;
-    for (const m of messages) {
-      if (chain.has(m.uuid) || (isToolResultOnly(m) && chain.has(parentOf(m)))) renderMessage(m);
-    }
+    steps = [];
+    for (const i of stepsFor(messages, activeChain(nodes, leaf))) appendStep(i);
   }
 
   function clear() {
@@ -1156,6 +1195,8 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     messages = [];
     leaf = null;
     toolCards.clear();
+    results.clear();
+    steps = [];
     previewed = null;
     transcript.replaceChildren();
   }

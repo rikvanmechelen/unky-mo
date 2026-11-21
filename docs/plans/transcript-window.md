@@ -157,6 +157,24 @@ The original plan, for the record:
 Nothing visible changes in this step: every step is still mounted. It moves the
 rendering onto data so that steps 2–4 can render any range.
 
+**As built** (it changed from the plan below in three ways):
+- A step is exactly one line, `stepsFor` returns indexes into `messages`, and a
+  line that draws nothing (a thinking-only reply, a result-only line) makes no
+  step.
+- Tool results don't belong to a step. `results` (`tool_use_id → {block,
+  toolUseResult}`) holds every result seen; `appendToolUse` fills a card from it
+  when the card is built, and `fillLiveResults` fills cards already built when a
+  result arrives (`entry.resulted` stops a second fill). `renderMessage` no
+  longer draws results at all, so any step renders by itself, in any order.
+- `cardOpen` and `fromHistory` wait for the steps that need them (2 and 4).
+- `seq` is `index + k / 1000` (line index, block index).
+
+Checked against the previous commit's build on three live sessions (1,897,
+1,563 and 138 rows): the same rows (a hash of each row's class and text
+length), filled outputs, diff lines, error cards and previewed card.
+
+The plan as written:
+
 - New `static/transcript-window-model.js` (pure, tested in Node):
   - `stepsFor(messages, chain)` → the active branch's steps, in order:
     `{ key, lines: [msgIndex], rows }`. A `tool_result`-only line goes to the
