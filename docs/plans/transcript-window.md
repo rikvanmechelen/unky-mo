@@ -321,6 +321,45 @@ The plan as written:
 
 ## Step 4 in detail: release, both ways
 
+**As built**, as planned below, plus:
+- `planRelease` reads step boxes through a `box(i)` callback, so a check only
+  measures the steps it releases and one more at each end. `release()` runs at
+  most every 250 ms from `checkWindow` (when nothing is being built) and when
+  scrolling settles. Each step wrapper keeps its cards' ids (`wrap.cards`), so
+  a release drops exactly those from `toolCards`.
+- Builds go both ways (`startBuild(rows, up)`). Downward builds append with no
+  shift.
+- **Steps that arrived while the bottom wasn't mounted** (`unseenFrom`) are
+  built as live lines when you scroll down to them, not as history. Without
+  that, the newest diff wasn't opened as the preview until "Jump to latest".
+- **The preview by id** (`previewedId`): a rebuilt card that was the preview
+  opens as one again. `cardOpen` keeps the cards opened or closed by hand.
+- **Staying at the bottom while rows finish sizing.** A `ResizeObserver` on the
+  transcript scrolls back to the bottom while `stuck`. Only the reader
+  scrolling up clears `stuck`; a scroll event that lands after the content grew
+  doesn't. With Safari emulated, a screenshot decoding in the tail had left
+  the view 44–111 px short of the bottom after a load and after "Jump to
+  latest". This also helps the old non-windowed case in real Safari.
+- After a mount without browser anchoring, `followLateGrowth` covers the
+  mounted rows too. `endBatch` now shows the transcript before mounting, so the
+  heights it records are real.
+
+Checked headless on a synthetic 600-turn session (2,400 rows, with
+screenshots) served by a scratch `mo web` with its own `HOME`, so lines could
+be appended live. The script (`release.mjs`), with and without browser
+anchoring:
+- climbing to the first prompt never mounts more than 1,500 rows;
+- two turns appended meanwhile show "6 new · Jump to latest ↓";
+- scrolling back down ends at about 500 rows, at the bottom, with the new
+  turns' diff as the preview;
+- a card opened by hand at the top is open again when rebuilt;
+- "Jump to latest" lands at the bottom with 500 rows;
+- a turn appended at the bottom stays pinned and takes the preview.
+Firmware: 499 rows, 13k DOM nodes, a keystroke 0.3 ms idle and 0.6 ms while
+streaming.
+
+The plan as written:
+
 - `planRelease({ steps' top/bottom, viewportTop, viewportBottom, mountedRows })`
   (pure) → `{ dropAbove: k, dropBelow: k }`:
   - above: steps whose bottom is more than `RELEASE_BEYOND` viewports above the

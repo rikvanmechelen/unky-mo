@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart, chunkBefore,
-  TRANSCRIPT_WINDOW, scrollSpeed, planLoad, loadIsUrgent,
+  TRANSCRIPT_WINDOW, scrollSpeed, planLoad, loadIsUrgent, planRelease,
 } = require("../static/transcript-window-model.js");
 
 const prompt = (uuid, parentUuid, text = "hi") => ({ type: "user", uuid, parentUuid, message: { content: text } });
@@ -146,4 +146,57 @@ test("loadIsUrgent within a viewport of the top", () => {
   assert.ok(loadIsUrgent(500, 1000));
   assert.ok(!loadIsUrgent(1500, 1000));
   assert.ok(!loadIsUrgent(0, 0), "hidden");
+});
+
+// steps of `rows` rows each, 100 px per row, stacked from y = 0
+function stack(rowsList) {
+  let y = 0;
+  return rowsList.map((r) => { const b = { top: y, bottom: y + r * 100 }; y += r * 100; return b; });
+}
+
+test("planRelease drops steps far above the viewport, keeping the tail", () => {
+  const W = TRANSCRIPT_WINDOW;
+  const rows = new Array(W.tailRows + 300).fill(1); // 800 rows, 100 px each
+  const boxes = stack(rows);
+  const asked = [];
+  const box = (i) => { asked.push(i); return boxes[i]; };
+  const viewport = 1000;
+  const viewTop = boxes[boxes.length - 1].bottom - viewport; // at the bottom
+  const r = planRelease({ rows, box, viewTop, viewBottom: viewTop + viewport, viewport });
+  assert.equal(r.above, 300, "down to tailRows");
+  assert.equal(r.below, 0);
+  assert.ok(asked.length < 310, "only the steps it releases (and one more) are measured");
+});
+
+test("planRelease keeps everything within releaseBeyond viewports (hysteresis with loadAhead)", () => {
+  const W = TRANSCRIPT_WINDOW;
+  const rows = new Array(W.tailRows + 300).fill(1);
+  const boxes = stack(rows);
+  const viewport = 1000;
+  // The viewport's top is 5 viewports below the first step: past loadAhead, inside releaseBeyond.
+  const viewTop = 5 * viewport;
+  const r = planRelease({ rows, box: (i) => boxes[i], viewTop, viewBottom: viewTop + viewport, viewport });
+  assert.equal(r.above, 0);
+  assert.ok(W.releaseBeyond > W.loadAhead);
+});
+
+test("planRelease drops steps far below only past maxRows", () => {
+  const W = TRANSCRIPT_WINDOW;
+  const viewport = 1000;
+  const under = new Array(W.maxRows).fill(1);
+  const b1 = stack(under);
+  assert.deepEqual(planRelease({ rows: under, box: (i) => b1[i], viewTop: 0, viewBottom: viewport, viewport }), { above: 0, below: 0 });
+  const over = new Array(W.maxRows + 200).fill(1);
+  const b2 = stack(over);
+  const r = planRelease({ rows: over, box: (i) => b2[i], viewTop: 0, viewBottom: viewport, viewport });
+  assert.deepEqual(r, { above: 0, below: 200 });
+});
+
+test("planRelease never drops the steps on screen, and does nothing hidden", () => {
+  const rows = [400, 400, 400, 400]; // 1,600 rows in 4 big steps
+  const boxes = stack(rows);
+  const viewport = 1000;
+  assert.deepEqual(planRelease({ rows, box: (i) => boxes[i], viewTop: 1000, viewBottom: 2000, viewport }), { above: 0, below: 1 }, "the step holding the viewport stays");
+  assert.deepEqual(planRelease({ rows, box: (i) => boxes[i], viewTop: 0, viewBottom: 0, viewport: 0 }), { above: 0, below: 0 });
+  assert.deepEqual(planRelease({ rows: [], box: () => null, viewTop: 0, viewBottom: 1000, viewport }), { above: 0, below: 0 });
 });

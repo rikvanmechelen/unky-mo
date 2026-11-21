@@ -526,6 +526,9 @@ function createBashChanges() {
   let timers = [];
   let gen = 0;
   const subs = new Set();
+  // The last 50 diffs fetched: a card rebuilt after its transcript step was
+  // released (transcript window) opens again without a request.
+  const diffs = new Map(); // id -> Promise of the diff, oldest first
   const base = () => `/api/sessions/${encodeURIComponent(windowID)}/bash-changes`;
 
   async function load() {
@@ -545,6 +548,7 @@ function createBashChanges() {
       windowID = id;
       etag = null;
       changes = {};
+      diffs.clear();
       gen++;
       timers.forEach(clearTimeout);
       load();
@@ -557,10 +561,22 @@ function createBashChanges() {
     get: (id) => changes[id] || null,
     all: () => changes,
     subscribe: (fn) => subs.add(fn),
-    async diff(id) {
-      const res = await fetch(`${base()}/${encodeURIComponent(id)}`);
-      if (!res.ok) throw new Error((await res.text()) || res.statusText);
-      return res.json();
+    diff(id) {
+      const hit = diffs.get(id);
+      if (hit) {
+        diffs.delete(id);
+        diffs.set(id, hit);
+        return hit;
+      }
+      const p = (async () => {
+        const res = await fetch(`${base()}/${encodeURIComponent(id)}`);
+        if (!res.ok) throw new Error((await res.text()) || res.statusText);
+        return res.json();
+      })();
+      p.catch(() => { if (diffs.get(id) === p) diffs.delete(id); }); // a failure isn't kept
+      diffs.set(id, p);
+      if (diffs.size > 50) diffs.delete(diffs.keys().next().value);
+      return p;
     },
   };
 }
@@ -637,6 +653,8 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   let leaf = null;
   const toolCards = new Map(); // tool_use_id -> {card, body, ...} — persists across messages
   let previewed = null; // the toolCards entry currently auto-opened by previewToolCard
+  let previewedId = null; // its tool_use id, kept while its step is released
+  const cardOpen = new Map(); // tool_use_id -> open, for cards toggled by hand
   const results = new Map(); // tool_use_id -> {block, toolUseResult}: every result seen, for cards built later
   // sink is where the renderers append rows: the step being rendered.
   let sink = transcript;
@@ -646,9 +664,11 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   // to the bottom — if you've scrolled up to read something, new messages
   // (or a tool card expanding) must never yank you back down.
   function isPinned() {
+    if (hi < steps.length) return false; // the bottom isn't even mounted
     return transcriptScroll.scrollHeight - transcriptScroll.scrollTop - transcriptScroll.clientHeight < 40;
   }
   function scrollToBottom() {
+    stuck = true;
     requestAnimationFrame(() => { transcriptScroll.scrollTop = transcriptScroll.scrollHeight; });
   }
   function withPin(fn) {
@@ -678,11 +698,12 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   function endBatch() {
     if (!batching) return;
     batching = false;
-    mountTail();
     ghost?.remove();
     ghost = null;
     transcript.style.display = "";
+    mountTail(); // shown first, so followLateGrowth measures real heights
     transcriptScroll.scrollTop = transcriptScroll.scrollHeight;
+    stuck = true;
     scrollToBottom(); // again after layout settles (images, late highlights)
   }
 
@@ -892,16 +913,26 @@ function createTranscriptView(container, scrollEl, opts = {}) {
         // A click takes the card out of preview mode for good, so the next
         // preview doesn't collapse a card you chose to look at.
         if (previewed === entry) previewed = null;
-        setCardOpen(entry, body.style.display === "none");
+        if (previewedId === entry.id) previewedId = null;
+        const open = body.style.display === "none";
+        cardOpen.set(entry.id, open); // kept when the step is released and rebuilt
+        setCardOpen(entry, open);
       });
     });
 
     toolCards.set(block.id, entry);
+    if (sink.cards) sink.cards.push(block.id);
     sink.appendChild(card);
     if (opts.onToolCard) opts.onToolCard(entry, block);
     // Its result may already be in: a step rendered after the fact.
     const r = results.get(block.id);
     if (r) fillToolResult(r.block, r.toolUseResult);
+    // Rebuilt after a release: open as it was.
+    if (entry.historical && entry.id === previewedId) {
+      previewed = entry;
+      setCardOpen(entry, true, true);
+    }
+    if (cardOpen.has(entry.id)) setCardOpen(entry, cardOpen.get(entry.id));
   }
 
   function setCardOpen(entry, open, preview = false) {
@@ -930,6 +961,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     if (entry.historical) return;
     if (previewed && previewed !== entry) setCardOpen(previewed, false);
     previewed = entry;
+    previewedId = entry.id;
     setCardOpen(entry, true, true);
   }
 
@@ -1113,11 +1145,17 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   // steps are the indexes into messages of the active branch's rows
   // (transcript-window-model.js); each renders into its own wrapper, a
   // display: contents div, so a step's rows can be built or removed at once.
-  // Only steps[lo…] are mounted: the tail, plus what scrolling up loaded.
+  // Only steps[lo…hi) are mounted: the tail, plus what scrolling loaded.
+  // Scrolling away releases steps again, so the DOM stays bounded.
   let steps = [];
   let stepRows = []; // estimateRows of each step
   let lo = 0;
-  let buildingHistory = false; // renderStep is building older steps (scroll-up)
+  let hi = 0;
+  let unseen = 0; // rows that arrived while the bottom wasn't mounted
+  // steps[unseenFrom…] arrived while the bottom wasn't mounted. They're
+  // built as live lines (they may take the preview), not as history.
+  let unseenFrom = Infinity;
+  let buildingHistory = false; // renderStep is building steps away from the live end
   // Chrome and Firefox keep what's on screen in place when rows are built
   // above it (scroll anchoring), including a screenshot that decodes late.
   // Safari has no scroll anchoring: there keepAbove shifts the position by
@@ -1125,8 +1163,25 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   const browserAnchors = typeof CSS !== "undefined" && CSS.supports("overflow-anchor", "auto");
   if (!browserAnchors) transcriptScroll.style.overflowAnchor = "none";
 
+  // "Jump to latest", while the bottom of the conversation isn't mounted
+  // (scrolled far up, or revealing an old turn).
+  const latestBtn = el("button", { type: "button", class: "t-latest__btn" });
+  const latest = el("div", { class: "t-latest" }, [latestBtn]);
+  latest.hidden = true;
+  latestBtn.addEventListener("click", () => {
+    mountTail();
+    transcriptScroll.scrollTop = transcriptScroll.scrollHeight;
+    stuck = true;
+  });
+  transcript.after(latest);
+  function renderLatest() {
+    latest.hidden = hi >= steps.length;
+    latestBtn.textContent = unseen ? `${unseen} new · Jump to latest ↓` : "Jump to latest ↓";
+  }
+
   function renderStep(index) {
     const wrap = el("div", { class: "t-step" });
+    wrap.cards = []; // tool_use ids of its cards, dropped from toolCards on release
     sink = wrap;
     try {
       renderMessage(messages[index], index);
@@ -1136,39 +1191,81 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     return wrap;
   }
 
-  // appendStep adds a live line's step at the bottom.
+  // appendStep adds a live line's step at the bottom: drawn if the bottom
+  // is mounted, else counted on "Jump to latest".
   function appendStep(index) {
+    const atEnd = hi === steps.length;
     steps.push(index);
     stepRows.push(estimateRows(messages[index]));
-    transcript.appendChild(renderStep(index));
+    if (atEnd) {
+      transcript.appendChild(renderStep(index));
+      hi = steps.length;
+    } else {
+      unseen += stepRows[stepRows.length - 1];
+      unseenFrom = Math.min(unseenFrom, steps.length - 1);
+      renderLatest();
+    }
   }
 
-  // mountTail renders the active branch's last TRANSCRIPT_WINDOW.tailRows
-  // rows, replacing whatever was mounted.
-  function mountTail() {
+  // mount renders steps[from…to), replacing whatever was mounted.
+  function mount(from, to) {
     cancelBuild();
     transcript.replaceChildren();
     toolCards.clear();
     previewed = null;
-    steps = stepsFor(messages, activeChain(nodes, leaf));
-    stepRows = steps.map((i) => estimateRows(messages[i]));
-    lo = tailStart(stepRows, TRANSCRIPT_WINDOW.tailRows);
+    lo = from;
+    hi = to;
     const frag = document.createDocumentFragment();
-    for (let k = lo; k < steps.length; k++) frag.appendChild(renderStep(steps[k]));
+    for (let k = lo; k < hi; k++) frag.appendChild(renderStep(steps[k]));
+    const added = [...frag.children];
     transcript.appendChild(frag);
+    if (!browserAnchors) followLateGrowth(added); // a screenshot decoding above the bottom
+    if (hi === steps.length) unseen = 0;
+    unseenFrom = Infinity;
+    renderLatest();
   }
 
-  // Building older steps (scroll-up) happens in idle slices into a
-  // fragment, inserted in one go: building 150 rows at once was a 50–60 ms
-  // task on a desktop. build is the one in progress: steps[from…lo) are
-  // built up to k. buildGen cancels it when the window is remounted.
+  // mountTail renders the active branch's last TRANSCRIPT_WINDOW.tailRows
+  // rows.
+  function mountTail() {
+    steps = stepsFor(messages, activeChain(nodes, leaf));
+    stepRows = steps.map((i) => estimateRows(messages[i]));
+    mount(tailStart(stepRows, TRANSCRIPT_WINDOW.tailRows), steps.length);
+  }
+
+  // dropCards forgets the cards of released step wrappers.
+  function dropCards(wraps) {
+    for (const w of wraps) {
+      for (const id of w.cards) {
+        const entry = toolCards.get(id);
+        if (entry && entry.card.parentNode === w) {
+          toolCards.delete(id);
+          if (previewed === entry) previewed = null;
+        }
+      }
+    }
+  }
+
+  // Building steps happens in idle slices into a fragment, inserted in one
+  // go: building 150 rows at once was a 50–60 ms task on a desktop. build is
+  // the one in progress, steps[from…to) built up to k, above the mounted
+  // ones (up) or below them (down). buildGen cancels it on a remount.
   let build = null;
   let buildGen = 0;
 
-  function startBuild(rows) {
-    const from = chunkBefore(stepRows, lo, rows);
-    build = { from, to: lo, k: from, frag: document.createDocumentFragment(), gen: ++buildGen };
+  function startBuild(rows, up) {
+    const from = up ? chunkBefore(stepRows, lo, rows) : hi;
+    const to = up ? lo : Math.min(steps.length, tailEnd(hi, rows));
+    build = { up, from, to, k: from, frag: document.createDocumentFragment(), gen: ++buildGen };
     scheduleSlice();
+  }
+
+  // tailEnd is where steps from `from` add at least rows rows.
+  function tailEnd(from, rows) {
+    let sum = 0;
+    let k = from;
+    while (k < steps.length && sum < rows) sum += stepRows[k++];
+    return k;
   }
 
   function cancelBuild() {
@@ -1179,9 +1276,9 @@ function createTranscriptView(container, scrollEl, opts = {}) {
   // buildSome renders steps of the build until the deadline (a time from
   // performance.now(), or Infinity), and reports whether it's complete.
   function buildSome(deadline) {
-    buildingHistory = true;
     try {
       while (build.k < build.to && performance.now() < deadline) {
+        buildingHistory = build.k < unseenFrom;
         build.frag.appendChild(renderStep(steps[build.k]));
         build.k++;
       }
@@ -1212,17 +1309,27 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     insertBuild(true);
   }
 
-  // insertBuild puts a complete build above the mounted steps. Without
-  // browser anchoring the shift it needs would stop a momentum scroll on
-  // iOS, so it waits for the scroll to settle unless urgent.
+  // insertBuild puts a complete build in place. Without browser anchoring
+  // the shift an insert above needs would stop a momentum scroll on iOS, so
+  // it waits for the scroll to settle unless urgent.
   function insertBuild(urgent) {
     if (!build || build.k < build.to) return;
-    if (!urgent && !browserAnchors && scrolling) return; // settleScroll inserts it
-    const { frag, from } = build;
+    if (build.up && !urgent && !browserAnchors && scrolling) return; // settleScroll inserts it
+    const { frag, from, to, up } = build;
     build = null;
-    const added = [...frag.children];
-    keepAbove(() => transcript.prepend(frag), added);
-    lo = from;
+    if (up) {
+      const added = [...frag.children];
+      keepAbove(() => transcript.prepend(frag), added);
+      lo = from;
+    } else {
+      transcript.appendChild(frag);
+      hi = to;
+      if (hi === steps.length) {
+        unseen = 0;
+        unseenFrom = Infinity;
+      }
+      renderLatest();
+    }
     lastTop = transcriptScroll.scrollTop; // the shift isn't the reader's scroll
     queueCheck();
   }
@@ -1253,6 +1360,7 @@ function createTranscriptView(container, scrollEl, opts = {}) {
       const top = transcriptScroll.getBoundingClientRect().top;
       let delta = 0;
       for (const [r, h] of sizes) {
+        if (!r.isConnected) continue;
         const now = r.offsetHeight;
         if (now === h) continue;
         sizes.set(r, now);
@@ -1262,6 +1370,45 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     });
     for (const r of rows) ro.observe(r);
     setTimeout(() => ro.disconnect(), 5000);
+  }
+
+  // release removes steps far from the viewport (planRelease), unless
+  // they hold a text selection or focus.
+  let lastRelease = 0;
+  function release() {
+    lastRelease = performance.now();
+    const view = transcriptScroll.clientHeight;
+    const wraps = transcript.children; // the mounted steps, in order (lo…hi)
+    if (!view || wraps.length !== hi - lo) return;
+    const top = transcriptScroll.getBoundingClientRect().top;
+    const box = (i) => {
+      const w = wraps[i];
+      const first = w.firstElementChild;
+      const last = w.lastElementChild;
+      if (!first) return { top: Infinity, bottom: -Infinity }; // drew nothing: never decides
+      return { top: first.getBoundingClientRect().top - top, bottom: last.getBoundingClientRect().bottom - top };
+    };
+    const plan = planRelease({ rows: stepRows.slice(lo, hi), box, viewTop: 0, viewBottom: view, viewport: view });
+    const sel = window.getSelection ? window.getSelection() : null;
+    const busy = (w) => w.contains(document.activeElement) || (sel && sel.rangeCount > 0 && sel.containsNode(w, true));
+    let above = 0;
+    while (above < plan.above && !busy(wraps[above])) above++;
+    let below = 0;
+    while (below < plan.below && !busy(wraps[wraps.length - 1 - below])) below++;
+    if (above) {
+      const gone = [...wraps].slice(0, above);
+      keepAbove(() => gone.forEach((w) => w.remove()));
+      dropCards(gone);
+      lo += above;
+    }
+    if (below) {
+      const gone = [...wraps].slice(wraps.length - below);
+      gone.forEach((w) => w.remove());
+      dropCards(gone);
+      hi -= below;
+      renderLatest();
+    }
+    if (above || below) lastTop = transcriptScroll.scrollTop;
   }
 
   // Scroll speed (px/ms, upward positive) lets a fling load further
@@ -1277,10 +1424,12 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     scrolling = false;
     speed = 0;
     if (build && build.k >= build.to) insertBuild(false);
+    if (!build) release();
     queueCheck();
   }
 
-  // checkWindow decides, once a frame at most, whether to build older steps.
+  // checkWindow decides, once a frame at most, whether to build steps
+  // above or below the mounted ones, and now and then whether to release.
   let windowFrame = 0;
   function queueCheck() {
     if (!windowFrame) windowFrame = requestAnimationFrame(checkWindow);
@@ -1291,28 +1440,49 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     const view = transcriptScroll.clientHeight;
     if (!view) return; // hidden (a closed dialog, the Overview)
     const distTop = transcriptScroll.scrollTop;
-    const urgent = loadIsUrgent(distTop, view);
+    const distBottom = transcriptScroll.scrollHeight - distTop - view;
     if (build) {
-      if (urgent) finishBuild();
+      if (loadIsUrgent(build.up ? distTop : distBottom, view)) finishBuild();
       return;
     }
-    if (lo === 0) return;
-    const rows = planLoad({ distTop, viewport: view, speed, avgRow: avgRowPx() });
-    if (!rows) return;
-    startBuild(rows);
-    if (urgent) finishBuild();
+    const avgRow = avgRowPx();
+    const upRows = lo > 0 ? planLoad({ distTop, viewport: view, speed, avgRow }) : 0;
+    const downRows = hi < steps.length ? planLoad({ distTop: distBottom, viewport: view, speed: -speed, avgRow }) : 0;
+    if (upRows && (!downRows || distTop <= distBottom)) {
+      startBuild(upRows, true);
+      if (loadIsUrgent(distTop, view)) finishBuild();
+    } else if (downRows) {
+      startBuild(downRows, false);
+      if (loadIsUrgent(distBottom, view)) finishBuild();
+    } else if (performance.now() - lastRelease > 250) {
+      release();
+    }
   }
 
   // avgRowPx is the mounted rows' average height.
   function avgRowPx() {
     let n = 0;
-    for (let k = lo; k < stepRows.length; k++) n += stepRows[k];
+    for (let k = lo; k < hi; k++) n += stepRows[k];
     return n ? transcript.offsetHeight / n : 0;
+  }
+
+  // At the bottom, stay there while rows finish sizing (a screenshot
+  // decoding, a diff opening): stuck is whether the reader was there at
+  // their last scroll.
+  let stuck = true;
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => {
+      if (stuck && !batching && hi === steps.length) transcriptScroll.scrollTop = transcriptScroll.scrollHeight;
+    }).observe(transcript);
   }
 
   transcriptScroll.addEventListener("scroll", () => {
     const now = performance.now();
     const top = transcriptScroll.scrollTop;
+    // Only the reader scrolling up unsticks: content growing under a
+    // pending scroll event leaves scrollTop where it was.
+    if (isPinned()) stuck = true;
+    else if (top < lastTop - 1) stuck = false;
     speed = scrollSpeed(speed, lastTop - top, now - lastScrollAt);
     lastTop = top;
     lastScrollAt = now;
@@ -1394,8 +1564,14 @@ function createTranscriptView(container, scrollEl, opts = {}) {
     steps = [];
     stepRows = [];
     lo = 0;
+    hi = 0;
+    unseen = 0;
+    unseenFrom = Infinity;
     cancelBuild();
+    renderLatest();
     previewed = null;
+    previewedId = null;
+    cardOpen.clear();
     transcript.replaceChildren();
   }
 

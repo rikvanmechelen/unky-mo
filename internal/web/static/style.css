@@ -851,6 +851,15 @@ html[data-focus-source="keyboard"] .cm-mo-composer__input:focus-visible { outlin
 /* One step of the transcript window (transcript-window-model.js): a box-less
    wrapper, so its rows are the inner column's flex items. */
 .t-step { display: contents; }
+/* "Jump to latest": a zero-height bar stuck to the scroller's bottom, shown
+   while the end of the conversation isn't mounted. */
+.t-latest { position: sticky; bottom: 0; height: 0; display: flex; justify-content: center; z-index: 2; }
+.t-latest[hidden] { display: none; }
+.t-latest__btn {
+  position: relative; top: -48px; height: 32px; padding: 0 14px; border: 1px solid var(--ink); border-radius: 16px;
+  background: var(--paper); color: var(--ink); font: inherit; font-size: 14px; cursor: pointer;
+}
+.t-latest__btn:hover { background: var(--ink); color: var(--paper); }
 /* chat.js transcriptGhost: shown in place of the transcript while its
    backlog loads, bottom-aligned like the transcript it stands in for. */
 .transcript-ghost { min-height: 100%; justify-content: flex-end; }

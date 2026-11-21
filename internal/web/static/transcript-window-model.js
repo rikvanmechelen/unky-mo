@@ -16,6 +16,8 @@ const TRANSCRIPT_WINDOW = {
   maxChunkRows: 400, // the most built per load (a fling)
   speedAlpha: 0.3, // smoothing of scrollSpeed
   fallbackRowPx: 40, // a row's height before any is measured
+  releaseBeyond: 6, // viewports: steps further than this from the viewport are released
+  maxRows: 1500, // the most kept mounted (scrolled far up, the bottom goes too)
 };
 
 // parentOf follows a compaction boundary (a new root) back to the
@@ -128,6 +130,30 @@ function loadIsUrgent(distTop, viewport) {
   return viewport > 0 && distTop < viewport;
 }
 
+// planRelease is how many mounted steps to remove from the top (above)
+// and the bottom (below). rows[i] is mounted step i's row estimate, box(i)
+// its {top, bottom} in the same coordinates as viewTop/viewBottom; it's
+// only asked for the steps near each end. Above, steps go while the
+// tailRows stay; below, only while more than maxRows are mounted.
+function planRelease({ rows, box, viewTop, viewBottom, viewport }) {
+  const W = TRANSCRIPT_WINDOW;
+  const count = rows.length;
+  if (!(viewport > 0) || !count) return { above: 0, below: 0 };
+  const far = W.releaseBeyond * viewport;
+  let mounted = rows.reduce((a, b) => a + b, 0);
+  let above = 0;
+  while (above < count && mounted - rows[above] >= W.tailRows && box(above).bottom < viewTop - far) {
+    mounted -= rows[above];
+    above++;
+  }
+  let below = 0;
+  while (below < count - above && mounted > W.maxRows && box(count - 1 - below).top > viewBottom + far) {
+    mounted -= rows[count - 1 - below];
+    below++;
+  }
+  return { above, below };
+}
+
 if (typeof module === "object" && module.exports) {
-  module.exports = { TRANSCRIPT_WINDOW, parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart, chunkBefore, scrollSpeed, planLoad, loadIsUrgent };
+  module.exports = { TRANSCRIPT_WINDOW, parentOf, isToolResultOnly, activeChain, stepsFor, estimateRows, toolResultsOf, tailStart, chunkBefore, scrollSpeed, planLoad, loadIsUrgent, planRelease };
 }
