@@ -80,11 +80,16 @@ function menuClickPlan(view, index) {
 }
 
 // menuEnterLabel is what Enter does here, in the legend's words ("Set as
-// default"), for the cursor row's action button; null when Enter does
-// nothing the legend mentions.
+// default"), for the cursor row's action button. A numbered pick-one list
+// whose legend only says "Esc to cancel" (/login, /export) still picks the
+// cursor row on Enter, so it gets "Select": without it a phone, which has
+// no Enter key, could move the cursor but never choose. null when Enter
+// does nothing the legend mentions and the cursor row isn't numbered.
 function menuEnterLabel(view) {
   const k = ((view && view.legend) || []).find((k) => (k.keys || [])[0] === "enter");
-  return k ? k.label.charAt(0).toUpperCase() + k.label.slice(1) : null;
+  if (k) return k.label.charAt(0).toUpperCase() + k.label.slice(1);
+  const cur = ((view && view.rows) || []).find((r) => r.cursor);
+  return cur && cur.number ? "Select" : null;
 }
 
 // commandMenuTag is the tag the slash list shows on a command that opens a

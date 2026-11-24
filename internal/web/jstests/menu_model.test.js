@@ -112,6 +112,18 @@ test("menuEnterLabel names what Enter does, from the legend", () => {
   assert.equal(menuEnterLabel(null), null);
 });
 
+test("menuEnterLabel: a numbered list without Enter in the legend still selects", () => {
+  const legend = [{ keys: ["esc"], label: "cancel" }];
+  const rows = [{ number: 1, text: "Claude account", cursor: true }, { number: 2, text: "Console" }];
+  assert.equal(menuEnterLabel({ legend, rows }), "Select");
+  // The legend's own words win.
+  assert.equal(menuEnterLabel({ legend: [{ keys: ["enter"], label: "continue" }], rows }), "Continue");
+  // An unnumbered cursor row (a panel, a tasks list) gets nothing.
+  assert.equal(menuEnterLabel({ legend, rows: [{ text: "Earlier in this session", cursor: true }] }), null);
+  // Nor does a numbered list with the cursor elsewhere (a tab bar).
+  assert.equal(menuEnterLabel({ legend, rows: [{ number: 1, text: "a" }] }), null);
+});
+
 const { commandMenuTag, isBareSlashCommand } = require("../static/menu-model.js");
 
 test("commandMenuTag: menus the web drives vs dialogs that need the terminal", () => {
