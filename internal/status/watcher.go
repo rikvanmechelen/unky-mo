@@ -108,7 +108,12 @@ func (w *Watcher) loop() {
 			if !ok {
 				return
 			}
-			if !event.Has(fsnotify.Write) {
+			// Create counts too: a transcript's first write usually lands
+			// with its creation (os.WriteFile, Claude's first append).
+			// On macOS (kqueue) the watched directory reports the new file
+			// as Create, and the file itself is only watched from then on,
+			// so that first write never shows up as a Write event.
+			if !event.Has(fsnotify.Write) && !event.Has(fsnotify.Create) {
 				continue
 			}
 			abs, err := filepath.Abs(event.Name)

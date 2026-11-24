@@ -164,3 +164,35 @@ func TestWatcher_RetriesWhenDirAppearsLater(t *testing.T) {
 		}
 	}
 }
+
+// A transcript created in an already-watched directory must be reported
+// even when its only write comes with its creation. On macOS (kqueue) that
+// first write arrives as Create on the directory, never as Write.
+func TestWatcher_DetectsFileCreatedWithContent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sess1.jsonl")
+
+	var called atomic.Int32
+	w, err := NewWatcher(func(string, string) { called.Add(1) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Stop()
+
+	w.WatchSession("s1", path) // directory exists, file doesn't yet
+
+	time.Sleep(50 * time.Millisecond)
+	if err := os.WriteFile(path, []byte(`{"type":"user"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.After(2 * time.Second)
+	for called.Load() == 0 {
+		select {
+		case <-deadline:
+			t.Fatal("no event for a transcript created with its first line")
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
