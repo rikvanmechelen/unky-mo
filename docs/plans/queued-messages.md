@@ -56,4 +56,4 @@ Commit per step; `make test` after each.
 ## Open questions
 
 - Offer Esc ("Interrupt and send") later as a separate, confirmed action?
-- Trust dialog on 2.1.302 shows unnumbered rows (`❯ No, exit` / `Yes, I trust this folder`), which `parseStartupDialog` doesn't parse (documented as probed on 2.1.236). Separate from this feature; worth a look.
+- Trust dialog on 2.1.302 shows unnumbered rows (`❯ No, exit` / `Yes, I trust this folder`), which `parseStartupDialog` now reads and answers with ↑/↓ and Enter (see `startup.go`).

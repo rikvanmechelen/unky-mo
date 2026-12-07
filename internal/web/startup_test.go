@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -60,21 +61,51 @@ func TestParseStartupDialogWrappedFolder(t *testing.T) {
 
 func TestParseStartupDialogNotTheTrustDialog(t *testing.T) {
 	idle := rule + "\n❯ \n" + rule + "\n  ⏸ manual mode on · ? for shortcuts\n"
-	// Older versions drew the rows without numbers: nothing to press.
-	oldRows := strings.Replace(startupFixture(t, "trust-preapproved.txt"), "1. ", "", 1)
-	oldRows = strings.Replace(oldRows, "2. ", "", 1)
+	arrows := startupFixture(t, "trust-arrows-2.1.330.txt")
 	for name, screen := range map[string]string{
-		"unnumbered rows": oldRows,
-		"older fixture":   readFixture(t, "trust-folder.txt"),
-		"permission":      readFixture(t, "bash.txt"),
-		"idle":            idle,
-		"empty":           "",
-		"heading only":    " Accessing workspace:\n /tmp/x\n",
-		"no cursor":       strings.Replace(startupFixture(t, "trust-plain.txt"), "❯", " ", 1),
+		"permission":          readFixture(t, "bash.txt"),
+		"idle":                idle,
+		"empty":               "",
+		"heading only":        " Accessing workspace:\n /tmp/x\n",
+		"no cursor":           strings.Replace(startupFixture(t, "trust-plain.txt"), "❯", " ", 1),
+		"arrows, no cursor":   strings.Replace(arrows, "❯", " ", 1),
+		"arrows, two cursors": strings.Replace(arrows, "   Yes", " ❯ Yes", 1),
+		"arrows, no legend":   strings.Replace(arrows, "Enter to confirm", "", 1),
+		"arrows, one row":     strings.Replace(arrows, "   Yes, I trust this folder\n", "", 1),
 	} {
 		if v := parseStartupDialog(screen); v.found {
 			t.Errorf("%s parsed as the trust dialog: %+v", name, v)
 		}
+	}
+}
+
+// 2.1.330 (and versions before 2.1.236) draw the rows unnumbered, with
+// "No, exit" first under the cursor: numbered by position, answered with
+// arrows.
+func TestParseStartupDialogArrows(t *testing.T) {
+	for name, screen := range map[string]string{
+		"2.1.330":        startupFixture(t, "trust-arrows-2.1.330.txt"),
+		"before 2.1.236": readFixture(t, "trust-folder.txt"),
+	} {
+		v := parseStartupDialog(screen)
+		if !v.found || !v.arrows || v.cursor != 1 || len(v.rows) != 2 ||
+			v.rows[0] != (permRowView{N: 1, Label: "No, exit"}) || v.rows[1] != (permRowView{N: 2, Label: "Yes, I trust this folder"}) {
+			t.Errorf("%s: %+v", name, v)
+		}
+	}
+	v := parseStartupDialog(startupFixture(t, "trust-arrows-2.1.330.txt"))
+	if v.folder != "/home/dev/work/scratch" || v.warning != "" {
+		t.Errorf("folder %q, warning %q", v.folder, v.warning)
+	}
+	// The pre-approved notice above unnumbered rows stays the warning.
+	pre := strings.NewReplacer(" ❯ 1. Yes, I trust this folder", "   Yes, I trust this folder", "   2. No, exit", " ❯ No, exit").
+		Replace(startupFixture(t, "trust-preapproved.txt"))
+	v = parseStartupDialog(pre)
+	if !v.found || !v.arrows || v.cursor != 2 || !strings.Contains(v.warning, "and 2 more") || strings.Contains(v.warning, "trust this folder") {
+		t.Errorf("preapproved, unnumbered: %+v", v)
+	}
+	if numbered := parseStartupDialog(startupFixture(t, "trust-plain.txt")); numbered.arrows || numbered.sig() == v.sig() {
+		t.Errorf("numbered dialog read as arrows: %+v", numbered)
 	}
 }
 
@@ -92,17 +123,26 @@ func TestStartupSigChangesWithTheDialog(t *testing.T) {
 	}
 }
 
-// fakeTrust draws the trust dialog and reacts to a digit as probed: it
-// answers at once, with no Enter.
+// fakeTrust draws the trust dialog and reacts to keys as probed. Numbered
+// (2.1.236): a digit answers at once, with no Enter. With arrows set
+// (2.1.330's "❯ No, exit" / "Yes, I trust this folder"): digits do nothing,
+// ↑/↓ move the cursor and wrap, Enter answers the row under it. stuck keeps
+// the cursor from moving.
 type fakeTrust struct {
 	screenText string
 	answer     string
 	keys       []string
+	arrows     bool
+	cursor     int // arrows: 0 = "No, exit", 1 = "Yes"
+	stuck      bool
 }
 
 func (f *fakeTrust) screen() string {
 	if f.answer != "" {
 		return "❯ \n" + rule + "\n"
+	}
+	if f.arrows && f.cursor == 1 {
+		return strings.NewReplacer(" ❯ No, exit", "   No, exit", "   Yes, I trust", " ❯ Yes, I trust").Replace(f.screenText)
 	}
 	return f.screenText
 }
@@ -110,10 +150,19 @@ func (f *fakeTrust) screen() string {
 func (f *fakeTrust) press(k tmux.Key) {
 	if k.Name != "" {
 		f.keys = append(f.keys, k.Name)
+		if !f.arrows {
+			return
+		}
+		switch {
+		case (k.Name == "Up" || k.Name == "Down") && !f.stuck:
+			f.cursor = 1 - f.cursor
+		case k.Name == "Enter":
+			f.answer = []string{"no", "yes"}[f.cursor]
+		}
 		return
 	}
 	f.keys = append(f.keys, k.Text)
-	if k.Text == "1" || k.Text == "2" {
+	if !f.arrows && (k.Text == "1" || k.Text == "2") {
 		f.answer = k.Text
 	}
 }
@@ -253,6 +302,61 @@ func TestAnswerStartup(t *testing.T) {
 	t.Run("a row the dialog lacks", func(t *testing.T) {
 		f := newFake()
 		rec := postStartup(startupServer(t, moWindows, nil, f), trustWindow, `{"sig":"`+sig+`","row":3}`)
+		if rec.Code != http.StatusBadRequest || len(f.keys) != 0 {
+			t.Errorf("%d, keys %q", rec.Code, f.keys)
+		}
+	})
+}
+
+func TestAnswerStartupArrows(t *testing.T) {
+	newFake := func() *fakeTrust {
+		return &fakeTrust{screenText: startupFixture(t, "trust-arrows-2.1.330.txt"), arrows: true}
+	}
+	sig := parseStartupDialog(newFake().screenText).sig()
+	post := func(f *fakeTrust, row int) *httptest.ResponseRecorder {
+		return postStartup(startupServer(t, moWindows, nil, f), trustWindow, `{"sig":"`+sig+`","row":`+strconv.Itoa(row)+`}`)
+	}
+
+	t.Run("trust: down, then Enter", func(t *testing.T) {
+		f := newFake()
+		rec := post(f, 2)
+		if rec.Code != http.StatusOK || f.answer != "yes" || strings.Join(f.keys, " ") != "Down Enter" {
+			t.Errorf("%d %s, answer %q, keys %q", rec.Code, rec.Body, f.answer, f.keys)
+		}
+	})
+	t.Run("exit: Enter where the cursor is", func(t *testing.T) {
+		f := newFake()
+		rec := post(f, 1)
+		if rec.Code != http.StatusOK || f.answer != "no" || strings.Join(f.keys, " ") != "Enter" {
+			t.Errorf("%d %s, answer %q, keys %q", rec.Code, rec.Body, f.answer, f.keys)
+		}
+	})
+	t.Run("the terminal user moved the cursor", func(t *testing.T) {
+		f := newFake()
+		f.cursor = 1
+		rec := post(f, 1)
+		if rec.Code != http.StatusOK || f.answer != "no" || strings.Join(f.keys, " ") != "Up Enter" {
+			t.Errorf("%d %s, answer %q, keys %q", rec.Code, rec.Body, f.answer, f.keys)
+		}
+	})
+	t.Run("a cursor that won't move gets no Enter", func(t *testing.T) {
+		f := newFake()
+		f.stuck = true
+		rec := post(f, 2)
+		if rec.Code != http.StatusConflict || f.answer != "" || strings.Contains(strings.Join(f.keys, " "), "Enter") {
+			t.Errorf("%d %s, answer %q, keys %q", rec.Code, rec.Body, f.answer, f.keys)
+		}
+	})
+	t.Run("a stale sig presses nothing", func(t *testing.T) {
+		f := newFake()
+		rec := postStartup(startupServer(t, moWindows, nil, f), trustWindow, `{"sig":"stale","row":2}`)
+		if rec.Code != http.StatusConflict || len(f.keys) != 0 {
+			t.Errorf("%d, keys %q", rec.Code, f.keys)
+		}
+	})
+	t.Run("a row the dialog lacks", func(t *testing.T) {
+		f := newFake()
+		rec := post(f, 3)
 		if rec.Code != http.StatusBadRequest || len(f.keys) != 0 {
 			t.Errorf("%d, keys %q", rec.Code, f.keys)
 		}

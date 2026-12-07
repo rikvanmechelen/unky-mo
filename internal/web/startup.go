@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rvanmech/unky-mo/internal/tmux"
 )
@@ -32,10 +33,21 @@ import (
 //	 Enter to confirm · Esc to cancel
 //
 // A digit picks its row at once, like the permission dialogs ("2" ended
-// Claude without an Enter). Older versions drew the rows unnumbered; those
-// don't parse, so the browser can only tell the user to answer in the
-// terminal. The server never answers for the user: the browser sends the
-// row, with the sig of the dialog it showed.
+// Claude without an Enter).
+//
+// Versions before 2.1.236, and 2.1.330 again, draw the rows unnumbered and
+// the other way round, with the cursor on "No, exit":
+//
+//	 ❯ No, exit
+//	   Yes, I trust this folder
+//
+// There a digit does nothing; ↑/↓ move the cursor (wrapping) and Enter
+// picks the row under it. The rows are numbered by position, and an answer
+// moves the cursor one key at a time, reading the screen back after each,
+// and presses Enter only once the cursor is seen on the row asked for: an
+// Enter on the wrong row could quit Claude. The server never answers for
+// the user: the browser sends the row, with the sig of the dialog it
+// showed.
 
 var errStartupLost = errors.New("the dialog in Claude's terminal isn't the one shown here (answered there, or it changed); look again")
 
@@ -49,7 +61,11 @@ type startupView struct {
 	warning string // the pre-approved tool permissions notice, if any
 	rows    []permRowView
 	cursor  int
+	arrows  bool // unnumbered rows: answered with ↑/↓ and Enter
 }
+
+// startupArrowRow is an unnumbered row: "❯ label" or an indented label.
+var startupArrowRow = regexp.MustCompile(`^\s*(❯)?\s+(\S.*?)\s*$`)
 
 func (v startupView) row(n int) (permRowView, bool) {
 	for _, r := range v.rows {
@@ -63,7 +79,7 @@ func (v startupView) row(n int) (permRowView, bool) {
 // sig names this dialog as shown: its kind, folder and rows.
 func (v startupView) sig() string {
 	h := sha256.New()
-	io.WriteString(h, v.kind+"\x00"+v.folder)
+	io.WriteString(h, v.kind+"\x00"+v.folder+"\x00"+strconv.FormatBool(v.arrows))
 	for _, r := range v.rows {
 		fmt.Fprintf(h, "\x00%d\x00%s", r.N, r.Label)
 	}
@@ -128,11 +144,61 @@ func parseStartupDialog(screen string) startupView {
 		}
 	}
 	v.warning = strings.Join(warning, "\n")
+	if len(v.rows) == 0 && safety {
+		v.rows, v.cursor = parseStartupArrowRows(lines)
+		v.arrows = true
+	}
 	if v.folder == "" || !safety || len(v.rows) < 2 || v.cursor == 0 {
 		return startupView{}
 	}
 	v.found, v.kind = true, startupTrust
 	return v
+}
+
+// parseStartupArrowRows reads unnumbered rows: the block of lines just
+// above the "Enter to confirm" legend (the last one), each "❯ label" or an
+// indented label, numbered from 1. Exactly one must have the cursor.
+func parseStartupArrowRows(lines []string) ([]permRowView, int) {
+	legend := -1
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "Enter to confirm") {
+			legend = i
+		}
+	}
+	if legend < 0 {
+		return nil, 0
+	}
+	end := legend
+	for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	start := end
+	for start > 0 {
+		t := strings.TrimSpace(lines[start-1])
+		if t == "" || t == "Security guide" || strings.HasPrefix(t, "These will apply") {
+			break
+		}
+		start--
+	}
+	var rows []permRowView
+	cursor := 0
+	for i, l := range lines[start:end] {
+		m := startupArrowRow.FindStringSubmatch(l)
+		if m == nil {
+			return nil, 0
+		}
+		rows = append(rows, permRowView{N: i + 1, Label: m[2]})
+		if m[1] != "" {
+			if cursor != 0 {
+				return nil, 0
+			}
+			cursor = i + 1
+		}
+	}
+	if len(rows) > 9 {
+		return nil, 0
+	}
+	return rows, cursor
 }
 
 // startupDialogJSON is shaped like the permission banner's dialog, so the
@@ -249,9 +315,61 @@ func (s *Server) handleAnswerStartup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("the dialog has no choice %d", a.Row))
 		return
 	}
-	if err := s.deps.ClaudePane.SendKeys(target, []tmux.Key{{Text: strconv.Itoa(a.Row)}}); err != nil {
+	if v.arrows {
+		err = s.startupArrowAnswer(target, v, a.Row)
+	} else {
+		err = s.deps.ClaudePane.SendKeys(target, []tmux.Key{{Text: strconv.Itoa(a.Row)}})
+	}
+	if errors.Is(err, errStartupLost) {
+		writeError(w, http.StatusConflict, err)
+		return
+	}
+	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
 	writeJSON(w, map[string]any{})
+}
+
+// startupArrowAnswer moves the cursor of an unnumbered dialog to row one
+// key at a time, checking after each that the dialog is the same one and the
+// cursor moved, then presses Enter once it's on row.
+func (s *Server) startupArrowAnswer(target string, v startupView, row int) error {
+	sig := v.sig()
+	for tries := 0; v.cursor != row; tries++ {
+		if tries >= len(v.rows) {
+			return errStartupLost
+		}
+		key, from := "Down", v.cursor
+		if row < v.cursor {
+			key = "Up"
+		}
+		if err := s.deps.ClaudePane.SendKeys(target, []tmux.Key{{Name: key}}); err != nil {
+			return err
+		}
+		var err error
+		if v, err = s.waitStartup(target, func(n startupView) bool { return !n.found || n.sig() != sig || n.cursor != from }); err != nil {
+			return err
+		}
+		if !v.found || v.sig() != sig {
+			return errStartupLost
+		}
+	}
+	return s.deps.ClaudePane.SendKeys(target, []tmux.Key{{Name: "Enter"}})
+}
+
+// waitStartup re-reads the dialog until ok holds, or gives up with
+// errStartupLost.
+func (s *Server) waitStartup(target string, ok func(startupView) bool) (startupView, error) {
+	for i := 0; i < answerSettleTries; i++ {
+		screen, err := s.deps.ClaudePane.Capture(target)
+		if err != nil {
+			return startupView{}, err
+		}
+		if v := parseStartupDialog(screen); ok(v) {
+			return v, nil
+		}
+		time.Sleep(s.modeSettle)
+	}
+	return startupView{}, errStartupLost
 }
