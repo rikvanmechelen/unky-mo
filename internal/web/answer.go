@@ -14,10 +14,11 @@ import (
 	"github.com/rvanmech/unky-mo/internal/tmux"
 )
 
-// AskUserQuestion's dialog, as Claude Code (2.1.289) draws it:
+// AskUserQuestion's dialog, as Claude Code (2.1.289) draws it (2.1.330
+// adds the "│ " bar on each line of the question, wrapped to the pane):
 //
 //	←  ☒ Fruit  ☐ Size  ✔ Submit  →      tabs (just " ☐ Pet" for one
-//	Which fruits do you like?             single-select question)
+//	│ Which fruits do you like?           single-select question)
 //	❯ 1. [✔] Apple                        multiSelect rows have a box
 //	         A crisp, sweet fruit
 //	  4. [ ] Type something               free text, typed in place
@@ -98,7 +99,13 @@ func parseDialog(screen string) dialogView {
 		return v
 	}
 	lines = lines[start:]
-	v.text = strings.Join(strings.Fields(strings.Join(lines, " ")), " ")
+	// Since 2.1.330 each line of the question starts with a "│ " bar; left
+	// in, a wrapped question has a "│" in the middle and never matches.
+	text := make([]string, len(lines))
+	for i, l := range lines {
+		text[i] = strings.TrimPrefix(strings.TrimLeft(l, " "), "│")
+	}
+	v.text = strings.Join(strings.Fields(strings.Join(text, " ")), " ")
 	v.review = strings.Contains(v.text, "Ready to submit your answers?")
 	for _, l := range lines {
 		if m := dialogNext.FindStringSubmatch(l); m != nil {

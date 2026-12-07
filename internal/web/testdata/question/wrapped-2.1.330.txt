@@ -1,0 +1,20 @@
+ ☐ Ultra-wide
+│ On ultra-wide screens (past roughly 1920px), how should the home
+│ hero be centred? The logo, nav and title sit in a centred 1280px
+│ column, and the art starts at the title and extends to the right.
+❯ 1. Fit the column (Recommended)
+     The art is capped so it ends at the right edge of the 1280px
+     column, matching the logo, nav and title. The whole hero reads as
+     one centred unit, with even margins on both sides.
+  2. Centred block
+     The title and art are treated as one block whose combined width
+     is centred on the screen. The art can run past the column's right
+     edge, but the block as a whole stays balanced.
+  3. Cut at the column
+     The art keeps its full size but is clipped at the right edge of
+     the 1280px column. Nothing spills into the margin, though part of
+     the art is hidden.
+  4. Type something.
+──────────────────────────────────────────────────────────────────────
+  5. Chat about this
+Enter to select · ↑/↓ to navigate · Esc to cancel

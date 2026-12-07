@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -68,7 +69,19 @@ func (d *fakeDialog) screen() string {
 		return b.String()
 	}
 	q := d.qs[d.tab]
-	b.WriteString(q.Question + "\n")
+	// 2.1.330: the question wrapped to the pane, each line behind a bar.
+	line := ""
+	for _, w := range strings.Fields(q.Question) {
+		if line != "" && len(line)+1+len(w) > 60 {
+			b.WriteString("│ " + line + "\n")
+			line = ""
+		}
+		if line != "" {
+			line += " "
+		}
+		line += w
+	}
+	b.WriteString("│ " + line + "\n")
 	n := len(q.Options)
 	mark := func(k int) string {
 		if d.cursor == k {
@@ -338,6 +351,28 @@ func TestAnswerRefusals(t *testing.T) {
 				t.Fatalf("status %d, want %d: %s", rec.Code, c.want, rec.Body)
 			}
 		})
+	}
+}
+
+// A question wrapped over several barred lines (Claude Code 2.1.330 in a
+// 70-column pane) is still recognised, and the long one is answered.
+func TestParseDialogWrappedQuestion(t *testing.T) {
+	raw, err := os.ReadFile("testdata/question/wrapped-2.1.330.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := "On ultra-wide screens (past roughly 1920px), how should the home hero be centred? The logo, nav and title sit in a centred 1280px column, and the art starts at the title and extends to the right."
+	v := parseDialog(string(raw))
+	if !v.shows(q) || v.cursor != 1 || v.rows[4].label != "Type something." || v.rows[3].label != "Cut at the column" {
+		t.Fatalf("wrapped question not read: %+v", v)
+	}
+
+	qs := []questionSpec{spec(q, false, "Fit the column (Recommended)", "Centred block", "Cut at the column")}
+	d := newFakeDialog(qs)
+	srv := answerServer(t, questionRow(t, qs), d)
+	rec := postAnswer(srv, []string{q}, []questionAnswer{{Options: []int{1}}})
+	if rec.Code != 200 || !d.done || d.picked[0] != 2 {
+		t.Fatalf("code %d, body %s, dialog %+v", rec.Code, rec.Body, d)
 	}
 }
 
