@@ -56,7 +56,7 @@ func webCmd() *cobra.Command {
 				Review:        web.NewChangeAnalyzer(moexec.DefaultCommander),
 				Calls:         web.NewCallGrapher(moexec.DefaultCommander),
 				Scope:         web.NewScopeChecker(moexec.DefaultCommander),
-				Terminals:     web.NewTerminals(tmuxClient),
+				Terminals:     web.NewTerminals(tmuxClient, cfg.SocketPath),
 				ClaudePane:    web.NewClaudePane(tmuxClient),
 				Shells:        web.NewShells(),
 				Subagents:     claude.NewSubagentReader(),

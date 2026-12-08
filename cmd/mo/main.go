@@ -67,7 +67,7 @@ func runTUI(cmd *cobra.Command, args []string) error {
 
 	// If not inside tmux, auto-launch into a tmux session
 	if !tmux.IsInsideTmux() {
-		return launchInTmux(cfg.TmuxSession)
+		return launchInTmux(cfg.TmuxSession, cfg.SocketPath)
 	}
 
 	// One TUI at a time: a second one would take the hook socket from the
@@ -176,7 +176,7 @@ func scanCmd() *cobra.Command {
 }
 
 // launchInTmux creates (or attaches to) the mo tmux session and runs the mo binary inside it.
-func launchInTmux(sessionName string) error {
+func launchInTmux(sessionName, socketPath string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolving executable path: %w", err)
@@ -189,12 +189,15 @@ func launchInTmux(sessionName string) error {
 
 	tc := tmux.NewClient(sessionName)
 	if tc.SessionExists() {
-		// Check if TUI is alive in window 0
-		paneCmd := tc.PaneCommand(sessionName + ":0")
-		if paneCmd != "mo" && paneCmd != "" {
+		// Check if TUI is alive in window 0. Its hook socket answering
+		// says so even when tmux reports a shell: started as `fish -c mo`,
+		// the pane's command is "fish", and typing there would hand the
+		// running TUI the binary's path as keystrokes.
+		paneCmd := tc.PaneCommand(tmux.SessionTarget(sessionName) + "0")
+		if paneCmd != "mo" && paneCmd != "" && !notify.Answering(socketPath) {
 			// TUI died, shell is showing — restart it
 			fmt.Printf("Restarting TUI in existing session %q...\n", sessionName)
-			tc.SendKeys(sessionName+":0", self)
+			tc.SendKeys(tmux.SessionTarget(sessionName)+"0", self)
 		} else {
 			fmt.Printf("Attaching to existing session %q...\n", sessionName)
 		}

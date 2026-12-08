@@ -692,10 +692,23 @@ func (g realGitFiles) Branch(dir string) string {
 	return gitfiles.CurrentBranch(ctx, g.cmd, dir)
 }
 
-// realTerminals finds and drives drawer terminals through tmux.
-type realTerminals struct{ client *tmux.Client }
+// realTerminals finds and drives drawer terminals through tmux. socketPath
+// is the main TUI's hook socket: it answering is what says the TUI runs.
+type realTerminals struct {
+	client     *tmux.Client
+	socketPath string
+}
 
-func NewTerminals(client *tmux.Client) Terminals { return realTerminals{client: client} }
+func NewTerminals(client *tmux.Client, socketPath string) Terminals {
+	return realTerminals{client: client, socketPath: socketPath}
+}
+
+// isTUIPane: window 0 (running command) is the main TUI's pane. It runs
+// mo itself, or a shell while the TUI's hook socket answers: started
+// through a shell that doesn't exec (`fish -c mo`), tmux reports the shell.
+func isTUIPane(command string, answering bool) bool {
+	return command == "mo" || (answering && tuiShells[strings.TrimPrefix(command, "-")])
+}
 
 // terminalScrollback is how many lines of history the output view shows.
 const terminalScrollback = 200
@@ -792,7 +805,7 @@ func (r realTerminals) New(w state.ProjectState) (string, error) {
 // the home terminals' session.
 func (r realTerminals) ListHome() ([]ops.Terminal, error) {
 	var out []ops.Terminal
-	if p, attached, err := r.client.TUIPane(r.client.SessionName); err == nil && p.Command == "mo" {
+	if p, attached, err := r.client.TUIPane(r.client.SessionName); err == nil && isTUIPane(p.Command, notify.Answering(r.socketPath)) {
 		out = append(out, ops.Terminal{ID: p.ID, Command: p.Command, Cwd: p.Cwd, Visible: attached, TUI: true})
 	}
 	if !r.client.SessionExistsNamed(tmux.HomeTermsSession) {
@@ -838,20 +851,26 @@ var tuiShells = map[string]bool{"sh": true, "bash": true, "zsh": true, "fish": t
 type tuiStart int
 
 const (
-	tuiStartWindow  tuiStart = iota // no window 0 (or session): create it running mo
-	tuiStartRunning                 // mo is already running: nothing to do
-	tuiStartType                    // a shell: type the mo binary into it
-	tuiStartBusy                    // something else: refuse
+	tuiStartWindow    tuiStart = iota // no window 0 (or session): create it running mo
+	tuiStartRunning                   // the TUI is already running: nothing to do
+	tuiStartType                      // a shell: type the mo binary into it
+	tuiStartBusy                      // something else: refuse
+	tuiStartElsewhere                 // the TUI runs, but not in window 0: refuse
 )
 
 // planTUIStart decides from window 0's current command (found=false: no
-// window 0).
-func planTUIStart(command string, found bool) tuiStart {
+// window 0) and whether the TUI runs (its hook socket answers). Never a
+// second TUI, and never typing into a running one: under `fish -c mo`
+// window 0 reports "fish", and typing there would hand the TUI the
+// binary's path as keystrokes.
+func planTUIStart(command string, found, running bool) tuiStart {
 	switch {
+	case found && isTUIPane(command, running):
+		return tuiStartRunning
+	case running:
+		return tuiStartElsewhere
 	case !found:
 		return tuiStartWindow
-	case command == "mo":
-		return tuiStartRunning
 	case tuiShells[strings.TrimPrefix(command, "-")]:
 		return tuiStartType
 	default:
@@ -870,11 +889,13 @@ func (r realTerminals) StartTUI() error {
 	}
 	session := r.client.SessionName
 	p, _, findErr := r.client.TUIPane(session)
-	switch planTUIStart(p.Command, findErr == nil) {
+	switch planTUIStart(p.Command, findErr == nil, notify.Answering(r.socketPath)) {
 	case tuiStartRunning:
 		return nil
 	case tuiStartBusy:
 		return fmt.Errorf("%w: it runs %s; start mo there yourself", ErrTUIWindowBusy, p.Command)
+	case tuiStartElsewhere:
+		return fmt.Errorf("%w: mo is running, but not in window 0 of tmux session %q", ErrTUIWindowBusy, session)
 	case tuiStartType:
 		err = r.client.SendLiteralText(p.ID, ops.ShellQuote(self))
 	default:
