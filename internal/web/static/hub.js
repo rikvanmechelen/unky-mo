@@ -40,6 +40,8 @@
 
   const $ = (id) => document.getElementById(id);
   const save = () => saveHub(storage, hub);
+  // nameOf: what this device calls the machine (its alias, else its name).
+  const nameOf = (id) => displayName(hub.machines[id], id);
   const setStatus = (text) => { $("hub-status").textContent = text; };
 
   function el(tag, cls, text) {
@@ -75,7 +77,7 @@
       list.append(el("li", "machine__empty", "No machines yet. Open Unky Mo once from a machine's address, or add one below."));
       return;
     }
-    ids.sort((a, b) => (hub.machines[a].name || a).localeCompare(hub.machines[b].name || b));
+    ids.sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
     for (const id of ids) {
       const m = hub.machines[id];
       const up = found[id];
@@ -84,10 +86,11 @@
       const dot = el("span", "machine__dot" + (up ? " is-up" : probing.has(id) ? " is-probing" : ""));
       dot.setAttribute("aria-hidden", "true");
       const text = el("div", "machine__text");
-      text.append(el("div", "machine__name", m.name || id.slice(0, 8)));
+      text.append(nameRow(id));
       const signinAt = !up && m.candidates.map((c) => c.url).find((u) => signins.has(u));
       const state = up ? best : probing.has(id) ? "looking…" : signinAt ? `needs a sign-in at ${signinAt}` : found[id] === null ? `not answering (${m.candidates.length} address${m.candidates.length === 1 ? "" : "es"} tried)` : best;
       text.append(el("div", "machine__addr", state));
+      text.append(rowActions(id));
       const open = el("button", up ? "btn" : "btn btn--quiet", up ? "Open" : signinAt ? "Sign in" : "Try");
       open.type = "button";
       open.disabled = !best;
@@ -105,6 +108,55 @@
       li.append(dot, text, open);
       list.append(li);
     }
+  }
+
+  // nameRow: the name this device uses, and the machine's badge.
+  function nameRow(id) {
+    const row = el("div", "machine__name");
+    row.append(el("span", "machine__label", nameOf(id)));
+    const badge = hubBadge(hub.machines[id]);
+    if (badge) row.append(el("span", `machine-badge machine-badge--${badge.color}`, badge.text));
+    return row;
+  }
+
+  // rowActions: the small links under a machine's address.
+  function rowActions(id) {
+    const row = el("div", "machine__actions");
+    const rename = el("button", "machine__link", "Rename");
+    rename.type = "button";
+    rename.addEventListener("click", () => startRename(id, rename.closest(".machine")));
+    row.append(rename);
+    return row;
+  }
+
+  // startRename swaps the name for a field: Enter saves, Escape cancels, an
+  // empty name goes back to the machine's own.
+  function startRename(id, li) {
+    const row = li.querySelector(".machine__name");
+    const input = document.createElement("input");
+    input.className = "machine__rename";
+    input.maxLength = 40;
+    input.value = hub.machines[id].alias || "";
+    input.placeholder = hub.machines[id].name || id.slice(0, 8);
+    input.setAttribute("aria-label", `Name for ${nameOf(id)} on this device`);
+    let done = false;
+    const finish = (keep) => {
+      if (done) return;
+      done = true;
+      if (keep) {
+        hub = renameMachine(hub, id, input.value);
+        save();
+      }
+      render();
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+    });
+    input.addEventListener("blur", () => finish(true));
+    row.replaceWith(input);
+    input.focus();
+    input.select();
   }
 
   async function learnAddrs(id) {
@@ -247,7 +299,7 @@
   }
 
   async function embedMachine(id, base, path) {
-    const name = (hub.machines[id] && hub.machines[id].name) || "this machine";
+    const name = hub.machines[id] ? nameOf(id) : "this machine";
     const again = () => embedMachine(id, base, framePath);
     // Nothing goes to an address before it says it's this machine.
     const hello = await probe(base, env);
@@ -313,7 +365,7 @@
       closeFrame();
       signins.add(base);
       render();
-      return needsSignin(hub.machines[id].name || "The machine", base, framePath);
+      return needsSignin(nameOf(id), base, framePath);
     }
     const url = await findMachine(id, hub.machines[id], env);
     relocating = false;
@@ -326,7 +378,7 @@
     closeFrame();
     found[id] = null;
     render();
-    setStatus(`${hub.machines[id].name || "The machine"} stopped answering on this network.`);
+    setStatus(`${nameOf(id)} stopped answering on this network.`);
   }
 
   window.addEventListener("message", (e) => {
@@ -352,7 +404,7 @@
         const base = frameOrigin;
         dropToken(storage, id);
         closeFrame();
-        showLogin({ id, name: hub.machines[id].name, base, done: () => embedMachine(id, base, framePath) });
+        showLogin({ id, name: nameOf(id), base, done: () => embedMachine(id, base, framePath) });
         break;
       }
       case "mo-machines":
@@ -395,7 +447,7 @@
             // time: continue as if it had (login form, page, retry guard).
             decided = true;
             ownUp = true;
-            hereAnswers({ machine: hub.last, name: hub.machines[hub.last].name });
+            hereAnswers({ machine: hub.last, name: nameOf(hub.last) });
           }
           if (--left === 0) resolve();
         });
@@ -499,7 +551,7 @@
 
   async function openNotify(id, base) {
     const dialog = $("notify-dialog");
-    const name = hub.machines[id].name || "this machine";
+    const name = nameOf(id);
     const render = async (msg) => {
       let st;
       try {
@@ -632,7 +684,7 @@
 
     const d = forwardDecision({ own, stay, found, hub });
     if (d.kind !== "own") {
-      setStatus(`This is ${own.name || "your machine"}.`);
+      setStatus(`This is ${nameOf(own.machine)}.`);
       if (updated) note("The launcher was updated.", { label: "Reload", run: () => location.reload() });
       return;
     }
@@ -649,7 +701,7 @@
       retried = true;
     }
     if (!retried) return location.reload();
-    setStatus(`${own.name || "This machine"} answers, but the page didn't load in time.`);
+    setStatus(`${nameOf(own.machine)} answers, but the page didn't load in time.`);
     note("Try again?", { label: "Retry", run: () => location.reload() });
   }
 
@@ -708,7 +760,7 @@
       found[wanted.id] = url;
       render();
       if (url) return openMachine(wanted.id, url, wanted.next);
-      setStatus(`${hub.machines[wanted.id].name || "That machine"} doesn't answer on this network.`);
+      setStatus(`${nameOf(wanted.id)} doesn't answer on this network.`);
       return;
     }
     return hereAnswers(own);
@@ -718,9 +770,9 @@
   // form when this browser isn't logged in, else the page.
   async function hereAnswers(own) {
     const who = await whoami();
-    if (who.state === "out") return showLogin({ id: own.machine, name: own.name, base: "", done: () => openHere(own) });
+    if (who.state === "out") return showLogin({ id: own.machine, name: nameOf(own.machine), base: "", done: () => openHere(own) });
     if (who.state === "error") {
-      const name = own.name || "This machine";
+      const name = nameOf(own.machine);
       setStatus(who.status === 429
         ? `${name} refused this browser for a minute after failed logins. It may be sending an old password it remembered: clear this site's data, or restart the browser.`
         : `${name} answers, but checking the login failed${who.status ? ` (${who.status})` : ""}.`);
@@ -756,7 +808,7 @@
     render();
     err.textContent = "";
     input.value = "";
-    setStatus(`Added ${hello.name || url}.`);
+    setStatus(`Added ${nameOf(hello.machine)}.`);
   });
 
   // The login form is only ever sent by showLogin's handler: a native

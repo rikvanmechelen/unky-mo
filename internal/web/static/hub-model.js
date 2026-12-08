@@ -5,7 +5,7 @@
 // CORE_RELEASE is the launcher's release. Raise it whenever a core file
 // changes (the Go test TestCoreReleaseTable says so): installed apps only
 // take a core with a higher release.
-const CORE_RELEASE = 5;
+const CORE_RELEASE = 6;
 
 // HUB_PROTOCOL is the hub API and message version this launcher speaks
 // (HubProtocol in Go). Machines one version away still work.
@@ -77,11 +77,54 @@ function addCandidate(m, url, source) {
   return c;
 }
 
-// learnMachine records that url answered as hello's machine.
+// HUB_BADGE_COLORS are the colors a machine's badge may have ([web]
+// badge_color); hub.css maps each to a theme token.
+const HUB_BADGE_COLORS = ["gray", "blue", "green", "yellow", "red", "purple"];
+
+// cleanBadge checks a badge a machine sent: text capped, an unknown color
+// gray. null for no badge.
+function cleanBadge(b) {
+  if (!b || typeof b !== "object" || typeof b.text !== "string" || !b.text.trim()) return null;
+  return { text: b.text.trim().slice(0, 24), color: HUB_BADGE_COLORS.includes(b.color) ? b.color : "gray" };
+}
+
+// hubBadge is the badge to show for a stored machine, or null.
+function hubBadge(m) {
+  return cleanBadge(m && m.badge);
+}
+
+// renameMachine sets what this device calls a machine. The machine's own
+// name keeps updating underneath; an empty alias goes back to it.
+function renameMachine(hub, id, alias) {
+  if (!hub.machines[id]) return hub;
+  const clean = String(alias || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 40);
+  return withMachine(hub, id, (m) => {
+    if (clean) m.alias = clean;
+    else delete m.alias;
+  });
+}
+
+// displayName: this device's alias, else the machine's name, else its id.
+function displayName(m, id) {
+  return (m && (m.alias || m.name)) || String(id).slice(0, 8);
+}
+
+// applyHello takes a machine's name, and its badge from a real hello.
+function applyHello(m, hello) {
+  if (hello.name) m.name = String(hello.name);
+  if (hello.app === "unky-mo") {
+    const badge = cleanBadge(hello.badge);
+    if (badge) m.badge = badge;
+    else delete m.badge;
+  }
+}
+
+// learnMachine records that url answered as hello's machine. Only a real
+// hello (the probes') updates the badge: the searches pass just the id.
 function learnMachine(hub, hello, url, now) {
   if (!hello || !isMachineID(hello.machine)) return hub;
   const next = withMachine(hub, hello.machine, (m) => {
-    if (hello.name) m.name = String(hello.name);
+    applyHello(m, hello);
     addCandidate(m, url, "learned").lastOk = now;
   });
   next.last = hello.machine;
@@ -111,7 +154,7 @@ function sameOrigin(raw, origin) {
 function addManual(hub, hello, url, now) {
   if (!hello || !isMachineID(hello.machine)) return hub;
   const next = withMachine(hub, hello.machine, (m) => {
-    if (hello.name) m.name = String(hello.name);
+    applyHello(m, hello);
     const c = addCandidate(m, url, "manual");
     c.lastOk = now;
   });
@@ -399,7 +442,7 @@ function requestedMachine(params, hub) {
 
 if (typeof module === "object" && module.exports) {
   module.exports = {
-    CORE_RELEASE, loginState, normalizeAddress, loadHub, saveHub, learnMachine, mergeAddrs, addManual, markFailed,
+    CORE_RELEASE, loginState, renameMachine, displayName, hubBadge, HUB_BADGE_COLORS, normalizeAddress, loadHub, saveHub, learnMachine, mergeAddrs, addManual, markFailed,
     orderCandidates, probe, SIGNIN, autoSignin, findMachine, targetPath, forwardDecision, isMachineID, safeNext, hubDeviceLabel,
     loadTokens, saveToken, dropToken, frameMessage, shouldEmbed,
     coreUpdate, baseWarning, protocolCheck, HUB_PROTOCOL, pushScope, requestedMachine, keyBytes, sameKeyBytes,

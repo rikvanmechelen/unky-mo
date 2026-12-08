@@ -338,3 +338,56 @@ test("keyBytes decodes a base64url VAPID key", () => {
   assert.equal(sameKeyBytes(new Uint8Array([1, 2]).buffer, b64), false);
   assert.equal(sameKeyBytes(null, b64), false);
 });
+
+// ── Names and badges (docs/plans/machine-switch.md) ──────────────────
+const { renameMachine, displayName, hubBadge } = require("../static/hub-model.js");
+
+test("renameMachine keeps an alias that learnMachine never overwrites", () => {
+  let hub = learnMachine({ machines: {}, last: null }, { machine: ID, name: "unky-mo" }, "https://a:1", 1);
+  hub = renameMachine(hub, ID, "  GCP  ");
+  assert.equal(hub.machines[ID].alias, "GCP");
+  hub = learnMachine(hub, { machine: ID, name: "unky-mo-2" }, "https://a:1", 2);
+  assert.equal(hub.machines[ID].alias, "GCP");
+  assert.equal(hub.machines[ID].name, "unky-mo-2");
+  assert.equal(displayName(hub.machines[ID], ID), "GCP");
+});
+
+test("renameMachine with an empty alias goes back to the machine's name", () => {
+  let hub = learnMachine({ machines: {}, last: null }, { machine: ID, name: "laptop" }, "https://a:1", 1);
+  hub = renameMachine(renameMachine(hub, ID, "Home"), ID, "   ");
+  assert.equal("alias" in hub.machines[ID], false);
+  assert.equal(displayName(hub.machines[ID], ID), "laptop");
+});
+
+test("renameMachine caps the alias and leaves unknown machines alone", () => {
+  let hub = learnMachine({ machines: {}, last: null }, { machine: ID, name: "laptop" }, "https://a:1", 1);
+  assert.equal(renameMachine(hub, ID, "x".repeat(100)).machines[ID].alias.length, 40);
+  assert.equal(renameMachine(hub, ID, "a\u0007b").machines[ID].alias, "ab");
+  assert.deepEqual(renameMachine(hub, OTHER, "x"), hub);
+});
+
+test("displayName falls back to the name, then the id", () => {
+  assert.equal(displayName({ name: "", candidates: [] }, ID), ID.slice(0, 8));
+  assert.equal(displayName({ name: "b", alias: "", candidates: [] }, ID), "b");
+});
+
+test("learnMachine keeps the machine's badge from a real hello, checked", () => {
+  const hello = (badge) => ({ app: "unky-mo", machine: ID, name: "g", badge });
+  let hub = learnMachine({ machines: {}, last: null }, hello({ text: "read-only", color: "blue" }), "https://a:1", 1);
+  assert.deepEqual(hubBadge(hub.machines[ID]), { text: "read-only", color: "blue" });
+  // The searches record an address with only the id: the badge stays.
+  hub = learnMachine(hub, { machine: ID }, "https://b:1", 2);
+  assert.deepEqual(hubBadge(hub.machines[ID]), { text: "read-only", color: "blue" });
+  hub = learnMachine(hub, hello({ text: "prod", color: "url(x)" }), "https://a:1", 3);
+  assert.deepEqual(hubBadge(hub.machines[ID]), { text: "prod", color: "gray" });
+  // A machine that drops its badge loses it here too.
+  hub = learnMachine(hub, hello(undefined), "https://a:1", 4);
+  assert.equal(hubBadge(hub.machines[ID]), null);
+  assert.equal(hubBadge({ badge: { text: "x".repeat(50), color: "red" } }).text.length, 24);
+});
+
+test("addManual takes the badge too", () => {
+  const { addManual } = require("../static/hub-model.js");
+  const hub = addManual({ machines: {}, last: null }, { app: "unky-mo", machine: ID, name: "g", badge: { text: "read-only", color: "blue" } }, "https://g:1", 1);
+  assert.deepEqual(hubBadge(hub.machines[ID]), { text: "read-only", color: "blue" });
+});

@@ -14,6 +14,8 @@
   --on-yellow: #111111;
   --green: #00b140;
   --red: #e4002b;
+  --blue: #0057b8;
+  --purple: #7b3fe4;
   --font-sans: "MoMA Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light;
@@ -28,6 +30,8 @@
   --surface: #262626;
   --line: #3a3a3a;
   --red: #ff585d;
+  --blue: #00afd7;
+  --purple: #a98bff;
   color-scheme: dark;
 }
 
@@ -58,7 +62,21 @@ body {
 .machine__dot.is-up { background: var(--green); border-color: var(--green); }
 .machine__dot.is-probing { background: var(--yellow); border-color: var(--yellow); }
 .machine__text { flex: 1; min-width: 0; }
-.machine__name { font-weight: 700; }
+.machine__name { font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.machine__actions { display: flex; gap: 16px; margin-top: 4px; font-size: 13px; }
+.machine__link { all: unset; cursor: pointer; color: var(--ink-3); border-bottom: 1px solid currentColor; }
+.machine__link:hover { color: var(--ink); }
+.machine__link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.machine__link.is-on { color: var(--ink); font-weight: 700; }
+.machine__rename { width: 100%; font: inherit; font-weight: 700; padding: 4px 6px; background: var(--paper); color: var(--ink); border: 1px solid var(--ink-3); border-radius: 0; }
+
+/* A machine's [web] badge; the same colors as the dashboard's machine chip. */
+.machine-badge { flex: none; padding: 1px 6px; border-radius: 3px; font-size: 11px; font-weight: 700; line-height: 1.4; white-space: nowrap; background: var(--ink-3); color: var(--paper); }
+.machine-badge--blue { background: var(--blue); color: var(--paper); }
+.machine-badge--green { background: var(--green); color: var(--paper); }
+.machine-badge--yellow { background: var(--yellow); color: var(--on-yellow); }
+.machine-badge--red { background: var(--red); color: var(--paper); }
+.machine-badge--purple { background: var(--purple); color: var(--paper); }
 .machine__addr { color: var(--ink-3); font-family: var(--font-mono); font-size: 13px; overflow-wrap: anywhere; }
 .machine__empty { color: var(--ink-3); padding: 12px 0; border-bottom: 1px solid var(--line); }
 
