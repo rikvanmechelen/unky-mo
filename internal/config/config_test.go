@@ -535,3 +535,22 @@ func TestSaveOmitsDefaultPaths(t *testing.T) {
 		t.Errorf("Save changed the in-memory config: %q", cfg.SocketPath)
 	}
 }
+
+func TestWebNameAndBadgeParsed(t *testing.T) {
+	dir := isolateConfig(t)
+	path := filepath.Join(dir, ".config", "unky-mo", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	body := "[web]\nname = \"GCP\"\nbadge = \"read-only\"\nbadge_color = \"blue\"\n"
+	if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Web.Name != "GCP" || cfg.Web.Badge != "read-only" || cfg.Web.BadgeColor != "blue" {
+		t.Errorf("web = %+v", cfg.Web)
+	}
+}

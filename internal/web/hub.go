@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The hub endpoints let an installed app find this machine on whatever
@@ -24,10 +26,66 @@ const HubProtocol = 1
 // HubInfo identifies this machine to the app.
 type HubInfo struct {
 	Machine string // MachineID: stable across addresses and restarts
-	Name    string // the hostname, for people
+	Name    string // [web] name, else the hostname: for people
 	Version string // mo's build version
+	// Badge is [web] badge: a short colored label the app shows next to
+	// the name (e.g. "read-only"). nil when unset.
+	Badge *HubBadge
 	// Addrs lists the URLs the machine can be reached at right now.
 	Addrs func() []string
+}
+
+// HubBadge is a machine's label in the app and on its pages.
+type HubBadge struct {
+	Text  string `json:"text"`
+	Color string `json:"color"`
+}
+
+// badgeColors are the colors a badge may have; the pages map each to their
+// own theme tokens. gray is the default.
+var badgeColors = map[string]bool{"gray": true, "blue": true, "green": true, "yellow": true, "red": true, "purple": true}
+
+var badgeTextRE = regexp.MustCompile(`^[\pL\pN -]{1,24}$`)
+
+// NewHubBadge checks [web] badge and badge_color. No text is no badge;
+// a color without text is an error, so a typo doesn't go unnoticed.
+func NewHubBadge(text, color string) (*HubBadge, error) {
+	text = strings.TrimSpace(text)
+	color = strings.ToLower(strings.TrimSpace(color))
+	if text == "" {
+		if color != "" {
+			return nil, fmt.Errorf("[web] badge_color %q without a badge", color)
+		}
+		return nil, nil
+	}
+	if !badgeTextRE.MatchString(text) {
+		return nil, fmt.Errorf("[web] badge %q: at most 24 letters, digits, spaces and -", text)
+	}
+	if color == "" {
+		color = "gray"
+	}
+	if !badgeColors[color] {
+		return nil, fmt.Errorf("[web] badge_color %q: one of gray, blue, green, yellow, red, purple", color)
+	}
+	return &HubBadge{Text: text, Color: color}, nil
+}
+
+// MachineName is the name the app shows for this machine: [web] name when
+// set, else the hostname without ".local".
+func MachineName(configured, hostname string) (string, error) {
+	name := strings.TrimSpace(configured)
+	if name == "" {
+		return strings.TrimSuffix(hostname, ".local"), nil
+	}
+	if utf8.RuneCountInString(name) > 40 {
+		return "", fmt.Errorf("[web] name %q: at most 40 characters", name)
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("[web] name %q: no control characters", name)
+		}
+	}
+	return name, nil
 }
 
 // MachineID reads this machine's id from <dir>/machine-id, creating it on
@@ -166,13 +224,17 @@ func (s *Server) handleHubHello(w http.ResponseWriter, r *http.Request) {
 	// is usually another address of this machine or another machine.
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, map[string]any{
+	hello := map[string]any{
 		"app":      "unky-mo",
 		"machine":  hub.Machine,
 		"name":     hub.Name,
 		"version":  hub.Version,
 		"protocol": HubProtocol,
-	})
+	}
+	if hub.Badge != nil {
+		hello["badge"] = hub.Badge
+	}
+	writeJSON(w, hello)
 }
 
 func (s *Server) handleHubAddrs(w http.ResponseWriter, r *http.Request) {

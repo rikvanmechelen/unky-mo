@@ -129,9 +129,18 @@ func webCmd() *cobra.Command {
 				return err
 			}
 			hostname, _ := os.Hostname()
+			name, err := web.MachineName(cfg.Web.Name, hostname)
+			if err != nil {
+				return err
+			}
+			badge, err := web.NewHubBadge(cfg.Web.Badge, cfg.Web.BadgeColor)
+			if err != nil {
+				return err
+			}
 			deps.Hub = &web.HubInfo{
 				Machine: machine,
-				Name:    strings.TrimSuffix(hostname, ".local"),
+				Name:    name,
+				Badge:   badge,
 				Version: version,
 				Addrs:   func() []string { return web.HubAddrs(scheme, addr, hosts()) },
 			}

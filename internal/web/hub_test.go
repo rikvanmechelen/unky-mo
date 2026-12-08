@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -130,6 +131,69 @@ func TestHubRoutesWithoutHub(t *testing.T) {
 		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, url, nil))
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s: status %d, want 404", url, rec.Code)
+		}
+	}
+}
+
+func TestHubHelloNameAndBadge(t *testing.T) {
+	hub := testHub()
+	hub.Name = "GCP"
+	hub.Badge = &HubBadge{Text: "read-only", Color: "blue"}
+	srv := NewServer(Deps{Hub: hub}, 0, "test")
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/hub/hello", nil))
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["name"] != "GCP" {
+		t.Errorf("name = %v", got["name"])
+	}
+	want := map[string]any{"text": "read-only", "color": "blue"}
+	if !reflect.DeepEqual(got["badge"], want) {
+		t.Errorf("badge = %v, want %v", got["badge"], want)
+	}
+}
+
+func TestMachineName(t *testing.T) {
+	cases := []struct {
+		configured, hostname, want string
+		err                        bool
+	}{
+		{"", "buttercup.local", "buttercup", false},
+		{"", "unky-mo", "unky-mo", false},
+		{"  GCP  ", "unky-mo", "GCP", false},
+		{"Laptop (home)", "x", "Laptop (home)", false},
+		{"bad\x1bname", "x", "", true},
+		{strings.Repeat("n", 41), "x", "", true},
+	}
+	for _, c := range cases {
+		got, err := MachineName(c.configured, c.hostname)
+		if (err != nil) != c.err || got != c.want {
+			t.Errorf("MachineName(%q, %q) = %q, %v; want %q, err %v", c.configured, c.hostname, got, err, c.want, c.err)
+		}
+	}
+}
+
+func TestNewHubBadge(t *testing.T) {
+	cases := []struct {
+		text, color string
+		want        *HubBadge
+		err         bool
+	}{
+		{"", "", nil, false},
+		{"read-only", "", &HubBadge{Text: "read-only", Color: "gray"}, false},
+		{" prod ", "RED", &HubBadge{Text: "prod", Color: "red"}, false},
+		{"Always on 24x7", "green", &HubBadge{Text: "Always on 24x7", Color: "green"}, false},
+		{"", "blue", nil, true},  // a color without text is a mistake
+		{"x", "teal", nil, true}, // not one of the colors
+		{"<b>", "", nil, true},   // letters, digits, spaces and - only
+		{strings.Repeat("b", 25), "", nil, true},
+	}
+	for _, c := range cases {
+		got, err := NewHubBadge(c.text, c.color)
+		if (err != nil) != c.err || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("NewHubBadge(%q, %q) = %v, %v; want %v, err %v", c.text, c.color, got, err, c.want, c.err)
 		}
 	}
 }

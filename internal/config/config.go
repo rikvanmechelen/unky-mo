@@ -66,6 +66,12 @@ type WebConfig struct {
 	IAPAudience string   `toml:"iap_audience"`
 	IAPEmails   []string `toml:"iap_emails"`
 	IAPLogin    bool     `toml:"iap_login"`
+	// Name is what the app and the pages call this machine (default: the
+	// hostname). Badge is a short label next to it, e.g. "read-only", in
+	// BadgeColor: gray (default), blue, green, yellow, red or purple.
+	Name       string `toml:"name"`
+	Badge      string `toml:"badge"`
+	BadgeColor string `toml:"badge_color"`
 }
 
 // ListenAddr returns Addr, or the default when unset. A method rather than a
