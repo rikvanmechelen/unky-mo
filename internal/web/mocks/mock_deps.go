@@ -1223,6 +1223,20 @@ func (mr *MockTerminalsMockRecorder) SendLine(paneID, text any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SendLine", reflect.TypeOf((*MockTerminals)(nil).SendLine), paneID, text)
 }
 
+// StartTUI mocks base method.
+func (m *MockTerminals) StartTUI() error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StartTUI")
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// StartTUI indicates an expected call of StartTUI.
+func (mr *MockTerminalsMockRecorder) StartTUI() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartTUI", reflect.TypeOf((*MockTerminals)(nil).StartTUI))
+}
+
 // MockShells is a mock of Shells interface.
 type MockShells struct {
 	ctrl     *gomock.Controller

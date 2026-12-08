@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +22,7 @@ type terminalView struct {
 	Name    string `json:"name"` // e.g. "fish unky-mo"
 	Cwd     string `json:"cwd"`
 	Visible bool   `json:"visible"`
+	TUI     bool   `json:"tui,omitempty"` // the main TUI's pane (home screen only)
 }
 
 // windowRow returns the state-file row of the tmux window windowID.
@@ -107,10 +109,12 @@ func (s *Server) handleTerminals(w http.ResponseWriter, r *http.Request) {
 	out := make([]terminalView, 0, len(terms))
 	for _, t := range terms {
 		name := t.Command
-		if base := filepath.Base(t.Cwd); t.Cwd != "" && base != "/" {
+		if base := filepath.Base(t.Cwd); t.TUI {
+			name = "mo"
+		} else if t.Cwd != "" && base != "/" {
 			name += " " + base
 		}
-		out = append(out, terminalView{ID: strings.TrimPrefix(t.ID, "%"), Name: name, Cwd: t.Cwd, Visible: t.Visible})
+		out = append(out, terminalView{ID: strings.TrimPrefix(t.ID, "%"), Name: name, Cwd: t.Cwd, Visible: t.Visible, TUI: t.TUI})
 	}
 	writeJSON(w, out)
 }
@@ -338,16 +342,37 @@ func (s *Server) handleTerminalInterrupt(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, map[string]string{})
 }
 
-// handleCloseTerminal kills one of the window's terminals.
+// handleCloseTerminal kills one of the window's terminals. Never the main
+// TUI's pane: quit mo with its own keys.
 func (s *Server) handleCloseTerminal(w http.ResponseWriter, r *http.Request) {
-	pane, ok := s.ownedTerminal(w, r)
+	t, ok := s.ownedTerminalInfo(w, r)
 	if !ok {
 		return
 	}
+	if t.TUI {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("the TUI isn't closed from here: quit it with its own keys"))
+		return
+	}
+	pane := t.ID
 	s.launchMu.Lock()
 	defer s.launchMu.Unlock()
 	if err := s.deps.Terminals.Close(pane); err != nil {
 		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, map[string]string{})
+}
+
+// handleStartTUI starts the main TUI when it isn't running (Terminals.StartTUI).
+func (s *Server) handleStartTUI(w http.ResponseWriter, r *http.Request) {
+	s.launchMu.Lock()
+	defer s.launchMu.Unlock()
+	if err := s.deps.Terminals.StartTUI(); err != nil {
+		code := http.StatusBadGateway
+		if errors.Is(err, ErrTUIWindowBusy) {
+			code = http.StatusConflict
+		}
+		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, map[string]string{})

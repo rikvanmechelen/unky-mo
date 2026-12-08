@@ -1320,9 +1320,10 @@ body.is-resizing-term { cursor: row-resize; user-select: none; }
 .term-tab__label { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 .term-tab__mark.is-visible { background: var(--green); }
 .term-tab__mark.is-shell { background: var(--yellow); }
+.term-tab__mark.is-tui { background: var(--blue); }
 .term-drawer__new { font-family: var(--font-sans); color: var(--term-dim); }
 .term-drawer__empty { align-self: center; padding: 0 16px; font-size: 12px; color: var(--term-muted); white-space: nowrap; }
-.term-drawer__empty[hidden], .term-drawer__toggle[hidden] { display: none; }
+.term-drawer__empty[hidden], .term-drawer__toggle[hidden], .term-drawer__new[hidden] { display: none; }
 .term-drawer__new:disabled { cursor: progress; opacity: 0.6; }
 .term-drawer__spacer { flex: 1; }
 .term-drawer__error { align-self: center; padding: 0 8px; font-family: var(--font-mono); font-size: 12px; color: var(--term-error); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }

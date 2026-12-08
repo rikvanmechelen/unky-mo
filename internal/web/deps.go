@@ -13,9 +13,11 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/rvanmech/unky-mo/internal/bashsnap"
@@ -222,8 +224,13 @@ type Terminals interface {
 	// ListHome and NewHome are the home screen's terminals: shells in
 	// the home directory, parked in their own session (tmux.HomeTermsSession)
 	// and tied to no window.
+	// ListHome puts the main TUI's pane first (TUI set) while it runs.
 	ListHome() ([]ops.Terminal, error)
 	NewHome() (string, error)
+	// StartTUI starts the main TUI where `mo` itself would (window 0 of
+	// its session), never a second copy; ErrTUIWindowBusy when window 0
+	// runs something other than mo or a shell.
+	StartTUI() error
 	Close(paneID string) error
 }
 
@@ -781,16 +788,20 @@ func (r realTerminals) New(w state.ProjectState) (string, error) {
 	return r.client.NewWindowInSession(session, w.Path)
 }
 
-// ListHome returns every pane in the home terminals' session.
+// ListHome returns the main TUI's pane while it runs, then every pane in
+// the home terminals' session.
 func (r realTerminals) ListHome() ([]ops.Terminal, error) {
+	var out []ops.Terminal
+	if p, attached, err := r.client.TUIPane(r.client.SessionName); err == nil && p.Command == "mo" {
+		out = append(out, ops.Terminal{ID: p.ID, Command: p.Command, Cwd: p.Cwd, Visible: attached, TUI: true})
+	}
 	if !r.client.SessionExistsNamed(tmux.HomeTermsSession) {
-		return nil, nil
+		return out, nil
 	}
 	panes, err := r.client.ListSessionPanes(tmux.HomeTermsSession)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]ops.Terminal, 0, len(panes))
 	for _, p := range panes {
 		out = append(out, ops.Terminal{ID: p.ID, Command: p.Command, Cwd: p.Cwd})
 	}
@@ -813,6 +824,68 @@ func (r realTerminals) NewHome() (string, error) {
 		return ghost, nil
 	}
 	return r.client.NewWindowInSession(tmux.HomeTermsSession, home)
+}
+
+// ErrTUIWindowBusy: window 0 of mo's session runs something that is
+// neither mo nor a shell, so there's nowhere safe to start the TUI.
+var ErrTUIWindowBusy = errors.New("window 0 is busy")
+
+// tuiShells are the shells StartTUI types the mo binary into, as `mo`
+// does when it finds the TUI's window showing a shell.
+var tuiShells = map[string]bool{"sh": true, "bash": true, "zsh": true, "fish": true, "dash": true, "ksh": true, "tcsh": true, "csh": true}
+
+// tuiStart is what StartTUI does about window 0 of mo's session.
+type tuiStart int
+
+const (
+	tuiStartWindow  tuiStart = iota // no window 0 (or session): create it running mo
+	tuiStartRunning                 // mo is already running: nothing to do
+	tuiStartType                    // a shell: type the mo binary into it
+	tuiStartBusy                    // something else: refuse
+)
+
+// planTUIStart decides from window 0's current command (found=false: no
+// window 0).
+func planTUIStart(command string, found bool) tuiStart {
+	switch {
+	case !found:
+		return tuiStartWindow
+	case command == "mo":
+		return tuiStartRunning
+	case tuiShells[strings.TrimPrefix(command, "-")]:
+		return tuiStartType
+	default:
+		return tuiStartBusy
+	}
+}
+
+// StartTUI starts the main TUI like `mo` run from a terminal would
+// (launchInTmux): a window 0 showing a shell gets the binary typed into
+// it, a missing window 0 (or session) is created running it. A running
+// TUI is left alone: a second one would take over the hook socket.
+func (r realTerminals) StartTUI() error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	session := r.client.SessionName
+	p, _, findErr := r.client.TUIPane(session)
+	switch planTUIStart(p.Command, findErr == nil) {
+	case tuiStartRunning:
+		return nil
+	case tuiStartBusy:
+		return fmt.Errorf("%w: it runs %s; start mo there yourself", ErrTUIWindowBusy, p.Command)
+	case tuiStartType:
+		err = r.client.SendLiteralText(p.ID, ops.ShellQuote(self))
+	default:
+		err = r.client.StartTUIWindow(session, ops.ShellQuote(self))
+	}
+	if err != nil {
+		return err
+	}
+	r.client.EnableMouse()
+	r.client.ConfigureStatusFormat()
+	return nil
 }
 
 // realClaudePane captures Claude's pane through tmux.

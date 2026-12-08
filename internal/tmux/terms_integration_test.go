@@ -218,3 +218,51 @@ func TestIntegrationResizeParkedPane(t *testing.T) {
 		t.Error("resizing a missing pane should fail")
 	}
 }
+
+// TUIPane reads window 0 of the session (never another window), and
+// StartTUIWindow puts the command back at index 0, or creates the session.
+func TestIntegrationTUIPaneAndStart(t *testing.T) {
+	c := newTestClient(t)
+	p, attached, err := c.TUIPane("test")
+	if err != nil || !strings.HasPrefix(p.ID, "%") || attached {
+		t.Fatalf("TUIPane: %+v attached=%v err=%v", p, attached, err)
+	}
+
+	// Window 0 gone (another window keeps the session): no TUI pane.
+	if _, err := c.NewWindowInSession("test", "/tmp"); err != nil {
+		t.Fatalf("NewWindowInSession: %v", err)
+	}
+	if err := c.runTmux("kill-window", "-t", "=test:0"); err != nil {
+		t.Fatalf("kill-window: %v", err)
+	}
+	if _, _, err := c.TUIPane("test"); err == nil {
+		t.Fatal("TUIPane with no window 0: want an error")
+	}
+
+	waitCmd := func(session, want string) {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			p, _, err := c.TUIPane(session)
+			if err == nil && p.Command == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("window 0 of %s: want %s, got %+v (%v)", session, want, p, err)
+			}
+		}
+	}
+	if err := c.StartTUIWindow("test", "sleep 30"); err != nil {
+		t.Fatalf("StartTUIWindow: %v", err)
+	}
+	waitCmd("test", "sleep")
+
+	// No session at all: it's created, running the command.
+	if err := c.StartTUIWindow("other", "sleep 31"); err != nil {
+		t.Fatalf("StartTUIWindow (new session): %v", err)
+	}
+	waitCmd("other", "sleep")
+	// "=" makes the session match exact: "oth" is not "other".
+	if _, _, err := c.TUIPane("oth"); err == nil {
+		t.Fatal("TUIPane matched a session by prefix")
+	}
+}

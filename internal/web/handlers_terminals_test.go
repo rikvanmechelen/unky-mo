@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -356,5 +357,92 @@ func TestNewHomeTerminalError(t *testing.T) {
 	terms.EXPECT().NewHome().Return("", errors.New("no server"))
 	if rec := do(t, srv, http.MethodPost, "/api/home/terminals", ""); rec.Code != http.StatusBadGateway {
 		t.Errorf("want 502, got %d", rec.Code)
+	}
+}
+
+// tuiFixture's home list starts with the main TUI's pane %1, attached or not.
+func tuiFixture(t *testing.T, attached bool) (*Server, *mock_web.MockTerminals) {
+	t.Helper()
+	srv, terms := termFixture(t)
+	terms.EXPECT().ListHome().Return([]ops.Terminal{
+		{ID: "%1", Command: "mo", Cwd: "/Users/me", Visible: attached, TUI: true},
+		{ID: "%30", Command: "zsh", Cwd: "/Users/me"},
+	}, nil).AnyTimes()
+	return srv, terms
+}
+
+func TestHomeTerminalsListTUI(t *testing.T) {
+	srv, _ := tuiFixture(t, true)
+	rec := do(t, srv, http.MethodGet, "/api/home/terminals", "")
+	var got []terminalView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []terminalView{
+		{ID: "1", Name: "mo", Cwd: "/Users/me", Visible: true, TUI: true},
+		{ID: "30", Name: "zsh me", Cwd: "/Users/me"},
+	}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("want %+v, got %+v", want, got)
+	}
+}
+
+// The TUI is driven like any terminal: keys reach its pane.
+func TestTUIKeys(t *testing.T) {
+	srv, terms := tuiFixture(t, true)
+	gomock.InOrder(
+		terms.EXPECT().SendKeys("%1", []tmux.Key{{Text: "q"}}).Return(nil),
+		terms.EXPECT().Capture("%1").Return(tmux.Screen{Text: "bye"}, nil),
+	)
+	if rec := do(t, srv, http.MethodPost, "/api/home/terminals/1/keys", `{"keys":[{"text":"q"}]}`); rec.Code != http.StatusOK {
+		t.Errorf("got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// While a terminal is attached to mo's session the TUI keeps its size (no
+// Resize expectation); detached, it's sized to the browser.
+func TestTUISize(t *testing.T) {
+	srv, _ := tuiFixture(t, true)
+	rec := do(t, srv, http.MethodPost, "/api/home/terminals/1/size", `{"cols":50,"rows":30}`)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"resized":false}` {
+		t.Errorf("attached: got %d %s", rec.Code, rec.Body)
+	}
+
+	srv, terms := tuiFixture(t, false)
+	terms.EXPECT().Resize("%1", 50, 30).Return(nil)
+	rec = do(t, srv, http.MethodPost, "/api/home/terminals/1/size", `{"cols":50,"rows":30}`)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"resized":true}` {
+		t.Errorf("detached: got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The TUI's pane is never killed from the web (no Close expectation).
+func TestCloseTUIRefused(t *testing.T) {
+	srv, _ := tuiFixture(t, false)
+	if rec := do(t, srv, http.MethodDelete, "/api/home/terminals/1", ""); rec.Code != http.StatusBadRequest {
+		t.Errorf("want 400, got %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestStartTUI(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		err  error
+		code int
+	}{
+		{"started", nil, http.StatusOK},
+		{"busy", fmt.Errorf("%w: it runs vim", ErrTUIWindowBusy), http.StatusConflict},
+		{"tmux", errors.New("no server"), http.StatusBadGateway},
+	} {
+		srv, terms := termFixture(t)
+		terms.EXPECT().StartTUI().Return(c.err)
+		if rec := do(t, srv, http.MethodPost, "/api/home/tui", ""); rec.Code != c.code {
+			t.Errorf("%s: want %d, got %d %s", c.name, c.code, rec.Code, rec.Body)
+		}
+	}
+	// Only POST starts it (no StartTUI expectation: gomock fails on a call).
+	srv, _ := termFixture(t)
+	if rec := do(t, srv, http.MethodGet, "/api/home/tui", ""); rec.Code == http.StatusOK {
+		t.Errorf("GET: want a refusal, got %d", rec.Code)
 	}
 }

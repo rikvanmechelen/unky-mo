@@ -167,6 +167,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/home/terminals/{pane}/size", s.handleTerminalSize)
 	s.mux.HandleFunc("POST /api/home/terminals/{pane}/interrupt", s.handleTerminalInterrupt)
 	s.mux.HandleFunc("DELETE /api/home/terminals/{pane}", s.handleCloseTerminal)
+	s.mux.HandleFunc("POST /api/home/tui", s.handleStartTUI)
 	s.mux.HandleFunc("GET /api/tickets", s.handleTickets)
 	s.mux.HandleFunc("GET /api/tickets/{id}", s.handleTicketDetail)
 	s.mux.HandleFunc("GET /api/transcript/{windowID}", s.handleTranscript)

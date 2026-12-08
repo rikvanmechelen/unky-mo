@@ -274,7 +274,9 @@ function renderScreen(screen, showCursor) {
 
 // opts: api(id) gives the terminals' base path (default: the window id's
 // drawer), shells: false leaves out Claude's Bash shells, heightKey is
-// where the output's height is remembered.
+// where the output's height is remembered, startTUI is the path that
+// starts the main TUI (the home screen: its pane is listed with tui set,
+// and "Start mo" shows while it isn't).
 function createTerminalDrawer(root, opts = {}) {
   const withShells = opts.shells !== false;
   const heightKey = opts.heightKey || TERM_HEIGHT_KEY;
@@ -283,6 +285,10 @@ function createTerminalDrawer(root, opts = {}) {
   const toggleBtn = el("button", { class: "term-drawer__toggle", type: "button", text: "Hide" });
   const closeBtn = el("button", { class: "term-drawer__toggle", type: "button", text: "Close", title: "Close this terminal" });
   const fullBtn = el("button", { class: "term-drawer__toggle", type: "button", "aria-pressed": "false" });
+  const startBtn = el("button", {
+    class: "term-drawer__new", type: "button", text: "Start mo", hidden: "",
+    title: "The mo TUI isn't running: start it in window 0 of its tmux session, where `mo` would",
+  });
   const errorEl = el("span", { class: "term-drawer__error" });
   const emptyEl = el("span", { class: "term-drawer__empty", text: "No terminals" });
   const outputEl = el("pre", { class: "term-drawer__output" });
@@ -319,7 +325,7 @@ function createTerminalDrawer(root, opts = {}) {
   });
   root.replaceChildren(
     handle,
-    el("div", { class: "term-drawer__bar" }, [tabsEl, emptyEl, newBtn, el("span", { class: "term-drawer__spacer" }), errorEl, liveBtn, fullBtn, closeBtn, toggleBtn]),
+    el("div", { class: "term-drawer__bar" }, [tabsEl, emptyEl, startBtn, newBtn, el("span", { class: "term-drawer__spacer" }), errorEl, liveBtn, fullBtn, closeBtn, toggleBtn]),
     body
   );
 
@@ -331,6 +337,8 @@ function createTerminalDrawer(root, opts = {}) {
   let open = false; // collapsed until a tab, Show or New terminal opens it; the open tab or Hide collapses it
   let full = false; // full screen: the drawer covers the whole page
   let tabsKey = null; // last rendered tab data — unchanged polls don't rebuild (keeps clicks)
+  let listed = false; // the list has loaded once (Start mo waits for it)
+  let wantTUI = false; // Start mo was pressed: open the TUI's tab once it's listed
   let lastOutput = null;
   let lastScreen = null; // the selected terminal's last capture, redrawn when focus moves
   let gen = 0; // bumped on window switch; stale responses are dropped
@@ -353,14 +361,19 @@ function createTerminalDrawer(root, opts = {}) {
   }
 
   const isShell = (key) => typeof key === "string" && key.startsWith("s");
+  const isTUI = (key) => terminals.some((t) => t.tui && t.id === key);
 
   // tabs merges the window's terminals and Claude's shells into one strip.
   function tabs() {
     return [
-      ...terminals.map((t) => ({
+      ...terminals.map((t) => t.tui ? {
+        key: t.id, label: t.name, mark: " is-tui",
+        title: "The running mo TUI (window 0 of its tmux session)" +
+          (t.visible ? ": a terminal is attached to it, so it keeps that terminal's size" : ""),
+      } : {
         key: t.id, label: t.name, mark: t.visible ? " is-visible" : "",
         title: `${t.cwd}${t.visible ? " — shown in the tmux drawer" : ""}`,
-      })),
+      }),
       ...shells.map((sh) => ({
         key: "s" + sh.id, label: `claude: ${sh.command}`, mark: " is-shell", output: sh.output,
         title: `Claude's Bash shell (read-only), started ${sh.started}`,
@@ -391,7 +404,7 @@ function createTerminalDrawer(root, opts = {}) {
           }
           selected = t.key;
           open = true;
-          sentSize.delete(`${windowID}/${t.key}`);
+          sentSize.delete(sizeKey(t.key));
           lastOutput = null;
           lastScreen = null;
           pending = [];
@@ -418,11 +431,15 @@ function createTerminalDrawer(root, opts = {}) {
     const writable = !!selected && !isShell(selected); // shells are read-only
     form.hidden = !writable || live;
     hintEl.hidden = !writable || !live;
+    hintEl.textContent = isTUI(selected)
+      ? "Keys go straight to the mo TUI, as if you were at its terminal."
+      : "Keys go straight to the shell: Tab completes, ↑ and Ctrl-R search history. Select text to copy.";
+    startBtn.hidden = !opts.startTUI || !listed || terminals.some((t) => t.tui);
     keysRow.hidden = !writable || !live;
     sink.disabled = !writable || !live;
     outputEl.classList.toggle("is-live", writable && live);
     outputEl.classList.toggle("is-wrap", isShell(selected));
-    closeBtn.hidden = !writable;
+    closeBtn.hidden = !writable || isTUI(selected); // quit mo with its own keys
     liveBtn.hidden = !writable;
     liveBtn.textContent = live ? "Line input" : "Live keys";
     syncSize();
@@ -501,13 +518,16 @@ function createTerminalDrawer(root, opts = {}) {
   // the last one to look wins, and looking again (a tab click, the page
   // coming back to the front) takes the size back. A terminal shown in the
   // tmux window keeps its size (the answer says so) and scrolls sideways.
-  const sentSize = new Map(); // "<window>/<pane>" -> "<cols>x<rows>"
+  const sentSize = new Map(); // sizeKey(pane) -> "<cols>x<rows>"
+  // A terminal shown elsewhere keeps its size; when that changes (the TUI's
+  // terminal detaches) the key changes, so the size is sent again.
+  const sizeKey = (pane) => `${windowID}/${pane}/${(terminals.find((t) => t.id === pane) || {}).visible ? "v" : ""}`;
   async function syncSize() {
     if (!windowID || !available || !open || body.hidden || !selected || isShell(selected)) return;
     const g = gen, pane = selected;
     const size = gridSize();
     if (!size || size.cols < 20) return;
-    const key = `${windowID}/${pane}`, want = `${size.cols}x${size.rows}`;
+    const key = sizeKey(pane), want = `${size.cols}x${size.rows}`;
     if (sentSize.get(key) === want) return;
     sentSize.set(key, want);
     try {
@@ -643,6 +663,15 @@ function createTerminalDrawer(root, opts = {}) {
       if (g !== gen) return;
       terminals = list || [];
       shells = shellList || [];
+      listed = true;
+      const tui = wantTUI && terminals.find((t) => t.tui);
+      if (tui) {
+        wantTUI = false;
+        selected = tui.id;
+        open = true;
+        lastOutput = null;
+        setTimeout(refreshOutput, 0);
+      }
       const all = tabs();
       if (!all.some((t) => t.key === selected)) {
         selected = (terminals.find((t) => t.visible) || terminals[0] || {}).id || (all[0] || {}).key || null;
@@ -808,6 +837,22 @@ function createTerminalDrawer(root, opts = {}) {
     }
   });
 
+  // Start mo: only while its pane isn't listed; the server never starts a
+  // second TUI. Its tab opens once the list shows it.
+  startBtn.addEventListener("click", async () => {
+    startBtn.disabled = true;
+    try {
+      await call("POST", opts.startTUI);
+      setError("");
+      wantTUI = true;
+      for (const ms of [500, 1500, 3000, 6000]) setTimeout(refreshList, ms);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      startBtn.disabled = false;
+    }
+  });
+
   // Close kills the selected terminal (the sidebar's `x`), after the same
   // kind of confirmation the TUI asks for destructive actions.
   closeBtn.addEventListener("click", async () => {
@@ -907,6 +952,8 @@ function createTerminalDrawer(root, opts = {}) {
       available = false;
       windowID = id;
       setFull(false);
+      listed = false;
+      wantTUI = false;
       terminals = [];
       shells = [];
       selected = null;

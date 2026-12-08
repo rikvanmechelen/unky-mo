@@ -43,6 +43,9 @@ type Terminal struct {
 	Command string // what's running, e.g. "fish"
 	Cwd     string
 	Visible bool // shown in the window's drawer right now (vs parked)
+	// TUI marks the main TUI's own pane among the home screen's
+	// terminals; Visible then means a client is attached to its session.
+	TUI bool
 }
 
 // TermSessionTmux is the tmux surface EnsureTermSession needs. Both the

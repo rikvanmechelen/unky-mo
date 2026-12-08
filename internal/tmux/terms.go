@@ -214,3 +214,46 @@ func (c *Client) SendKeySequence(target string, keys []Key) error {
 func (c *Client) PasteText(target, text string) error {
 	return c.paste(target, text)
 }
+
+// TUIPane describes the main TUI's pane: window 0 of mo's tmux session
+// (its only pane) (whatever it is running right now, which is "mo" while the TUI
+// is up), and whether a client is attached to that session. An error means
+// the session or its window 0 doesn't exist.
+//
+// display-message falls back to the current pane when its target doesn't
+// resolve, so the answer names its session and window, and anything but
+// window 0 of <session> is refused: with no window 0 it would otherwise
+// describe, say, a sidebar, which runs "mo" too.
+func (c *Client) TUIPane(session string) (TermPane, bool, error) {
+	const format = "#{session_name}\t#{window_index}\t#{session_attached}\t" + termPaneFormat
+	out, err := c.tmuxCmd("display-message", "-p", "-t", "="+session+":0", format).CombinedOutput()
+	if err != nil {
+		return TermPane{}, false, fmt.Errorf("display-message: %s", strings.TrimSpace(string(out)))
+	}
+	f := strings.SplitN(strings.TrimRight(string(out), "\n"), "\t", 4)
+	if len(f) != 4 || f[0] != session || f[1] != "0" {
+		return TermPane{}, false, fmt.Errorf("no window 0 in session %s", session)
+	}
+	panes := parseTermPanes(f[3])
+	if len(panes) != 1 {
+		return TermPane{}, false, fmt.Errorf("no window 0 in session %s", session)
+	}
+	n, _ := strconv.Atoi(f[2])
+	return panes[0], n > 0, nil
+}
+
+// StartTUIWindow runs argv (the mo binary) as window 0 of mo's tmux
+// session, detached, creating the session if it's gone. For when window 0
+// doesn't exist; a window 0 showing a shell is typed into instead.
+func (c *Client) StartTUIWindow(session, argv string) error {
+	if !c.SessionExistsNamed(session) {
+		if out, err := c.tmuxCmd("new-session", "-d", "-s", session, argv).CombinedOutput(); err != nil {
+			return fmt.Errorf("new-session: %s", strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+	if out, err := c.tmuxCmd("new-window", "-d", "-t", "="+session+":0", argv).CombinedOutput(); err != nil {
+		return fmt.Errorf("new-window: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
