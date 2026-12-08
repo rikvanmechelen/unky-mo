@@ -40,7 +40,7 @@ make install   # Build and install to ~/go/bin/mo
 - **tmux targets are always resolved** (`ops.resolveTarget`, `tmux.ExactTarget` = `session:=name`, or a `@id`). A bare name prefix-matches another window. Popup titles go through `tmux.EscapeFormat` (`#(…)` would run a command). Text is sent literally (`send-keys -l`, trailing `;` as hex) or as a bracketed paste loaded from stdin.
 - **Every pane driver in the web reads the screen before each key and refuses with a 409 if it changed** (a `sig` of what's drawn). Answers, permissions, the trust dialog, menus, the mode and prompts all hold the window's `paneLock`. `/prompt` checks Claude's message box is empty first (a dialog may be open). Control characters are stripped from anything typed.
 - **The browser never names a cwd, a command or a revision.** The cwd comes from the state row, the command from the configured `[[agent]]`, revisions from the server's own caches. File reads and writes go through `gitfiles.Resolve` (clean relative path, no symlinks, `O_NOFOLLOW`) and only for paths the Files panel lists; a path listed only as deleted is never read from disk.
-- **Unsafe web requests must come from the dashboard's own pages** (`csrf.go`), and with TLS off the `Host` must be the server's. `mo web` refuses a non-loopback address without a login. Scripts load only from `'self'`.
+- **Unsafe web requests must come from the dashboard's own pages** (`csrf.go`), and with TLS off the `Host` must be the server's. `mo web` refuses a non-loopback address without a login (mo's own, or `[web] iap_audience`: IAP's signed header on every request). Scripts load only from `'self'`.
 - **The web is a full stand-in for the TUI, destructive actions included.** Mirror the TUI's confirm menus (409 + choices); don't restrict.
 - **`claude -p` for the scope check** runs with no tools, no MCP, no user settings, in a fresh temp dir, with the prompt on stdin.
 - **Launcher core:** raise `CORE_RELEASE` in `hub-model.js` whenever a core file changes (`TestCoreReleaseTable`). Another machine's core is offered, never installed silently.
@@ -78,6 +78,7 @@ Each line names the part and where its full description is.
 - **Permission and question banners, slash menus, mode and model chips** — the reference's "Slash commands" and "Slash-command menus" sections; `docs/plans/permission-answers.md`, `slash-menus.md`.
 - **Bash-call diffs** — the reference's `internal/bashsnap/` entry; `docs/plans/bash-diffs.md`.
 - **Push notifications** — `docs/plans/notifications.md`.
+- **Behind a sign-in proxy (IAP), trusted proxies, the transcript stream's resume** — `docs/plans/pwa.md` "Behind a sign-in proxy".
 - **The review behind the security rules above** — `docs/plans/review-remediation.md`.
 
 ## Testing

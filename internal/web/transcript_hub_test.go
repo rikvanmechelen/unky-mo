@@ -2,6 +2,7 @@ package web
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -158,5 +159,25 @@ func TestTranscriptHubFileAndDirAppearAfterSubscribe(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for the first message of a newly created transcript")
+	}
+}
+
+// readUpTo stops at the limit: the backlog a subscriber gets ends where
+// the hub's cursor is, so no line reaches it twice.
+func TestTranscriptCursorReadUpTo(t *testing.T) {
+	dir := t.TempDir()
+	l1 := `{"type":"user","uuid":"u1","message":{"content":"a"}}`
+	l2 := `{"type":"user","uuid":"u2","message":{"content":"b"}}`
+	path := writeFile(t, dir, "s.jsonl", l1+"\n"+l2+"\n")
+	got, err := newTranscriptCursor(path).readUpTo(int64(len(l1) + 1))
+	if err != nil || len(got) != 1 || !strings.Contains(string(got[0]), `"u1"`) {
+		t.Fatalf("readUpTo first line: %s, %v", got, err)
+	}
+	c := newTranscriptCursor(path)
+	if got, _ := c.readUpTo(0); len(got) != 0 {
+		t.Fatalf("limit 0: %s", got)
+	}
+	if got, _ := c.readNew(); len(got) != 2 {
+		t.Fatalf("then readNew: %d lines", len(got))
 	}
 }

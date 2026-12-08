@@ -278,6 +278,18 @@ The worker's half (install, rollback, recovery page) was built in step 2. This s
 
 If a device fails the shell (frame) part, the launcher's top-level jump (phase A) still works. Report what failed and the shell can be made opt-in per device.
 
+## Behind a sign-in proxy (Google IAP)
+
+An always-on machine can sit behind a sign-in proxy instead of on the LAN: e.g. a GCP VM with no public IP, reached at a Cloud Run `*.run.app` URL with IAP on, where a Caddy proxy forwards over the VPC to mo web (`unky-mo-gcp`). What changes for mo:
+
+- **Install the app from that machine's address.** Its sign-in cookie is then first-party, and nothing of it is framed. A machine behind IAP can't be framed by an app installed elsewhere: its hello gets IAP's redirect, and IAP's cookie in a frame is a third-party cookie (Safari blocks those).
+- **The manifest is fetched with credentials** (`crossorigin="use-credentials"`). Without the cookie, IAP redirects the manifest fetch and the page isn't installable.
+- **The launcher tells "needs a sign-in" from "not answering".** `probe` fetches hello with `redirect: "manual"`, so a redirect comes back as an `opaqueredirect` (`SIGNIN`); mo's own hello never redirects. It sends cookies to its own origin only (`credentials: "same-origin"`): behind IAP that's what lets its own hello through. For this address (an expired session) the launcher navigates to the page, which the worker passes to the network and so to the sign-in, at most once a minute (`autoSignin`), else it offers a button. Another machine asking for a sign-in is listed as such, with a button that opens it in its own tab.
+- **The worker passes a navigation's opaque redirect through** (`sw.test.js`); only a failed or hung fetch falls back to the cached launcher. The launcher page itself (`/hub`) is always served from the cache, which is why the launcher has to notice the sign-in itself.
+- **`[web] trusted_proxies`** (addresses or CIDRs): a request from one is counted against the client `X-Forwarded-For` names (the first untrusted address, walking from the right) by the failed-login limits, not against the proxy all clients share. Caddy appends to `X-Forwarded-For` only for peers it trusts, so Caddy has to trust Cloud Run's front end too, or every request names that front end.
+- **`[web] iap_audience` + `iap_emails`** check IAP's `x-goog-iap-jwt-assertion` (ES256, Google's keys cached for 12 h, refetched at most once a minute for a new key id) on every request but loopback ones, so one that skipped IAP is refused. **`iap_login`** lets a verified request stand in for mo's own login. Either is a login for the "no non-loopback address without a login" rule.
+- **The chat view's stream resumes** when the proxy closes it (Cloud Run's request timeout): each event has an id (its number in the stream and a hash of the line), the browser's reconnect sends `Last-Event-ID`, and the chat view reopens a stream the browser gave up on (a sign-in redirect) with `?after=`. A line that no longer matches is a `resync`. The backlog ends exactly where the hub's cursor is (`readUpTo`), so a line has the same number on every connection.
+
 ## Decisions
 
 - **No public host for the shell.** A shell on GitHub Pages would be one stable origin, but code served from a third party would hold tokens that drive agents on my machines, and every request would be public → private (Local Network Access prompts). The shell is served by mo web itself and cached.

@@ -62,6 +62,16 @@ type linkStub struct {
 // file was read mid-write) is held and prefixed onto the next call's data
 // rather than returned or dropped.
 func (c *transcriptCursor) readNew() ([]json.RawMessage, error) {
+	return c.read(-1)
+}
+
+// readUpTo is readNew reading no further than byte limit of the file.
+func (c *transcriptCursor) readUpTo(limit int64) ([]json.RawMessage, error) {
+	return c.read(limit)
+}
+
+// read is readNew up to byte limit, or to the end when limit < 0.
+func (c *transcriptCursor) read(limit int64) ([]json.RawMessage, error) {
 	f, err := os.Open(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		// A just-launched session has no transcript until its first turn
@@ -88,7 +98,11 @@ func (c *transcriptCursor) readNew() ([]json.RawMessage, error) {
 	if _, err := f.Seek(c.offset, io.SeekStart); err != nil {
 		return nil, err
 	}
-	chunk, err := io.ReadAll(f)
+	var src io.Reader = f
+	if limit >= 0 {
+		src = io.LimitReader(f, max(limit-c.offset, 0))
+	}
+	chunk, err := io.ReadAll(src)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +356,11 @@ func (h *transcriptHub) subscribe(sessionID, path string) (backlog []json.RawMes
 		}
 		_, _ = ts.cursor.readNew()
 	}
-	backlog, err = newTranscriptCursor(path).readNew()
+	// The backlog ends exactly where the hub's cursor is (its complete
+	// lines; a partial one comes live once finished): every later line
+	// reaches ch, none twice, so a stream's lines are numbered the same on
+	// every connection (streamTranscript's ids).
+	backlog, err = newTranscriptCursor(path).readUpTo(ts.cursor.offset - int64(len(ts.cursor.partial)))
 	if err != nil {
 		h.mu.Unlock()
 		return nil, nil, nil, err

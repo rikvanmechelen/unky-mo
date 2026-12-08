@@ -198,3 +198,113 @@ func TestHandleTranscriptPlainWithoutGzip(t *testing.T) {
 // a missed live update fails the test instead of hanging the suite until
 // go test's 10-minute limit (as it did in CI when inotify ran out).
 var sseClient = &http.Client{Timeout: 15 * time.Second}
+
+// sseEvent is one parsed Server-Sent Event.
+type sseEvent struct{ id, event, data string }
+
+// nextEvent reads the next event, or fails after 2 s.
+func nextEvent(t *testing.T, scanner *bufio.Scanner) sseEvent {
+	t.Helper()
+	var ev sseEvent
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && scanner.Scan() {
+		line := scanner.Text()
+		switch {
+		case line == "":
+			if ev.event != "" {
+				return ev
+			}
+		case strings.HasPrefix(line, "id: "):
+			ev.id = strings.TrimPrefix(line, "id: ")
+		case strings.HasPrefix(line, "event: "):
+			ev.event = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: "):
+			ev.data = strings.TrimPrefix(line, "data: ")
+		}
+	}
+	t.Fatal("no event within 2 s")
+	return ev
+}
+
+func openTranscriptStream(t *testing.T, url string, lastID string) (*bufio.Scanner, func()) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	if lastID != "" {
+		req.Header.Set("Last-Event-ID", lastID)
+	}
+	resp, err := sseClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET: %v", err)
+	}
+	return bufio.NewScanner(resp.Body), func() { resp.Body.Close() }
+}
+
+func appendLine(t *testing.T, path, line string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(line + "\n")
+	f.Close()
+}
+
+// A stream closed by a proxy (Cloud Run's request timeout) resumes after
+// the last line the browser had (Last-Event-ID, or ?after= for the chat
+// view's own reconnect) instead of replaying the session, and a line's id
+// is the same on every connection. An id that doesn't match is a resync.
+func TestHandleTranscriptResumes(t *testing.T) {
+	ts, jsonlPath := transcriptFixture(t)
+	url := ts.URL + "/api/transcript/@1"
+
+	s1, close1 := openTranscriptStream(t, url, "")
+	u1 := nextEvent(t, s1)
+	if u1.event != "transcript" || !strings.Contains(u1.data, `"u1"`) || !strings.HasPrefix(u1.id, "1-") {
+		t.Fatalf("first event: %+v", u1)
+	}
+	if ev := nextEvent(t, s1); ev.event != "caught-up" {
+		t.Fatalf("want caught-up, got %+v", ev)
+	}
+	appendLine(t, jsonlPath, `{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"hey"}]}}`)
+	a1 := nextEvent(t, s1)
+	if !strings.Contains(a1.data, `"a1"`) || !strings.HasPrefix(a1.id, "2-") {
+		t.Fatalf("live event: %+v", a1)
+	}
+	close1()
+
+	appendLine(t, jsonlPath, `{"type":"user","uuid":"u2","message":{"content":"more"}}`)
+
+	// The browser's own reconnect: only what came after a1.
+	s2, close2 := openTranscriptStream(t, url, a1.id)
+	defer close2()
+	if ev := nextEvent(t, s2); !strings.Contains(ev.data, `"u2"`) || !strings.HasPrefix(ev.id, "3-") {
+		t.Fatalf("resumed after a1: %+v", ev)
+	}
+	if ev := nextEvent(t, s2); ev.event != "caught-up" {
+		t.Fatalf("want caught-up, got %+v", ev)
+	}
+
+	// The chat view's reconnect names the line in ?after=; a1 comes from
+	// the backlog this time, with the id it had live.
+	s3, close3 := openTranscriptStream(t, url+"?after="+u1.id, "")
+	defer close3()
+	if ev := nextEvent(t, s3); ev.id != a1.id || ev.data != a1.data {
+		t.Fatalf("after u1: %+v, want a1 as sent live (%s)", ev, a1.id)
+	}
+
+	// A later browser reconnect of that stream keeps ?after=u1 but sends
+	// a newer Last-Event-ID, which wins.
+	s4, close4 := openTranscriptStream(t, url+"?after="+u1.id, a1.id)
+	defer close4()
+	if ev := nextEvent(t, s4); !strings.Contains(ev.data, `"u2"`) {
+		t.Fatalf("?after=u1 with Last-Event-ID a1: %+v, want u2", ev)
+	}
+
+	for _, bad := range []string{"2-0000000000000000", "9-" + strings.SplitN(a1.id, "-", 2)[1], "0-x", "junk"} {
+		s, closeS := openTranscriptStream(t, url, bad)
+		if ev := nextEvent(t, s); ev.event != "resync" {
+			t.Errorf("Last-Event-ID %q: %+v, want resync", bad, ev)
+		}
+		closeS()
+	}
+}

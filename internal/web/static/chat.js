@@ -1944,20 +1944,39 @@ function main() {
     modelTracker.reset();
     renderModel();
     if (es) { es.close(); es = null; }
+    clearTimeout(reopenTimer);
     streamSessionID = null;
     view.clear();
     overview.resetTranscript();
   }
+
+  // The stream resumes rather than replays (handleTranscript's ids): the
+  // browser's own reconnect sends Last-Event-ID, and when it gives up (a
+  // non-200, e.g. a sign-in proxy's redirect or an expired ticket)
+  // openTranscript reopens it after the last line seen, with a fresh URL.
+  let reopenTimer = null;
+  let reopenDelay = 1000;
 
   function connectTranscript(sessionID) {
     clearTranscript();
     view.beginBatch();
     streamSessionID = sessionID;
     bashChanges.setWindow(windowID);
-    const stream = new EventSource(authURL(`/api/transcript/${encodeURIComponent(windowID)}`));
+    openTranscript(sessionID, "");
+  }
+
+  function openTranscript(sessionID, after) {
+    clearTimeout(reopenTimer);
+    let lastID = after;
+    const path = `/api/transcript/${encodeURIComponent(windowID)}` + (after ? `?after=${encodeURIComponent(after)}` : "");
+    const stream = new EventSource(authURL(path));
     es = stream;
+    stream.addEventListener("open", () => {
+      if (es === stream) reopenDelay = 1000;
+    });
     stream.addEventListener("transcript", (e) => {
       if (es !== stream) return; // a late event from a stream we've since replaced
+      if (e.lastEventId) lastID = e.lastEventId;
       let line;
       try {
         line = JSON.parse(e.data);
@@ -1973,12 +1992,20 @@ function main() {
     stream.addEventListener("caught-up", () => {
       if (es === stream) view.endBatch();
     });
-    // The server dropped this stream for falling behind: reconnect from
-    // the start, through here so the queue and model trackers reset too.
+    // The server dropped this stream for falling behind, or can't resume
+    // it: reconnect from the start, through here so the queue and model
+    // trackers reset too.
     stream.addEventListener("resync", () => {
       if (es !== stream) return;
       stream.close();
       connectTranscript(sessionID);
+    });
+    stream.addEventListener("error", () => {
+      if (es !== stream || stream.readyState !== EventSource.CLOSED) return; // the browser retries by itself
+      reopenTimer = setTimeout(() => {
+        if (es === stream && streamSessionID === sessionID) openTranscript(sessionID, lastID);
+      }, reopenDelay);
+      reopenDelay = Math.min(reopenDelay * 2, 30000);
     });
   }
 
