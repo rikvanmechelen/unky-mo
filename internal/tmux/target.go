@@ -19,6 +19,17 @@ func SafeTarget(session, name string, windows []Window) string {
 	return ExactTarget(session, name)
 }
 
+// SessionTarget is a target for the session named exactly name, for
+// session-, window- and pane-scoped commands alike. A bare name is wrong for
+// both: tmux reads it as a window of the *current* session first (exact
+// name, then name prefix), so from inside mo-web, whose window may be named
+// "mo" after its command, `new-window -t mo` lands in mo-web; and as a
+// session it matches by prefix, so `has-session -t mo` is true with only
+// mo-web alive.
+func SessionTarget(name string) string {
+	return "=" + name + ":"
+}
+
 // ExactTarget is a target that matches only a window named exactly name.
 func ExactTarget(session, name string) string {
 	return session + ":=" + name

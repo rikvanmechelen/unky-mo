@@ -22,7 +22,8 @@ func TestEnsureWebServerRespawnsExistingSession(t *testing.T) {
 
 	// Always respawned, even if alive, so a freshly-installed binary is picked up.
 	tmux.EXPECT().SessionExistsNamed("mo-web").Return(true)
-	tmux.EXPECT().RespawnPane("mo-web:", `'/opt/mo' web --addr '127.0.0.1:7890'`).Return(nil)
+	// An exact session target: a bare "mo-web:" would match a longer name.
+	tmux.EXPECT().RespawnPane("=mo-web:", `'/opt/mo' web --addr '127.0.0.1:7890'`).Return(nil)
 
 	if err := EnsureWebServer(ctx, "127.0.0.1:7890"); err != nil {
 		t.Fatal(err)

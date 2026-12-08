@@ -15,7 +15,7 @@ import (
 // rather than taking the session with it.
 func EnsureWebServer(ctx *Context, addr string) error {
 	command := shellQuote(ctx.MoBinaryPath) + " web --addr " + shellQuote(addr)
-	target := ttmux.MoWebSession + ":"
+	target := ttmux.SessionTarget(ttmux.MoWebSession)
 	if ctx.Tmux.SessionExistsNamed(ttmux.MoWebSession) {
 		if err := ctx.Tmux.RespawnPane(target, command); err != nil {
 			return fmt.Errorf("restarting web server: %w", err)

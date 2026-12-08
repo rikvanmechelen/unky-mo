@@ -389,3 +389,64 @@ func TestIntegrationSendPromptPastesPathsThenText(t *testing.T) {
 		t.Errorf("paste buffer left behind: %s", bufs)
 	}
 }
+
+// From inside mo-web (TMUX set, as mo web runs) whose window is named "mo"
+// after its command — the GCP VM, where the login shell is bash — every
+// call aimed at session mo must reach mo, not a window of the current
+// session, and a session named by prefix must not count as mo.
+func TestIntegrationSessionTargetsIgnoreCurrentSession(t *testing.T) {
+	web := newTestClient(t)
+	web.SessionName = "mo-web"
+	if err := web.runTmux("rename-session", "-t", "=test", "mo-web"); err != nil {
+		t.Fatalf("rename-session: %v", err)
+	}
+	if err := web.runTmux("rename-window", "-t", "=mo-web:", "mo"); err != nil {
+		t.Fatalf("rename-window: %v", err)
+	}
+	// newTestClient's CreateSession turned mouse on; mo-web starts without.
+	if err := web.runTmux("set-option", "-t", "=mo-web:", "mouse", "off"); err != nil {
+		t.Fatalf("set-option: %v", err)
+	}
+	c := &Client{SessionName: "mo", SocketName: web.SocketName}
+	if err := c.CreateSession(); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	info, err := web.tmuxCmd("display-message", "-p", "-t", "=mo-web:", "#{socket_path},#{pid},#{session_id}\t#{pane_id}").Output()
+	if err != nil {
+		t.Fatalf("display-message: %v", err)
+	}
+	env, pane, _ := strings.Cut(strings.TrimSpace(string(info)), "\t")
+	t.Setenv("TMUX", strings.Replace(env, "$", "", 1))
+	t.Setenv("TMUX_PANE", pane)
+
+	if _, err := c.CreateWindow("proj", "/tmp"); err != nil {
+		t.Fatalf("CreateWindow: %v", err)
+	}
+	// Each session's own window list: a "mo:@N" target resolves @N in any
+	// session, so asking about the returned target can't tell.
+	for session, want := range map[string]bool{"mo": true, "mo-web": false} {
+		out, err := c.tmuxCmd("list-windows", "-t", "="+session+":", "-F", "#{window_name}").Output()
+		if err != nil {
+			t.Fatalf("list-windows %s: %v", session, err)
+		}
+		if got := strings.Contains("\n"+string(out), "\nproj\n"); got != want {
+			t.Errorf("window proj in %s: %v, want %v (windows: %q)", session, got, want, out)
+		}
+	}
+	c.EnableMouse()
+	if out, _ := c.tmuxCmd("show-options", "-v", "-t", "=mo-web:", "mouse").Output(); strings.TrimSpace(string(out)) == "on" {
+		t.Error("EnableMouse set mouse on mo-web")
+	}
+	if out, _ := c.tmuxCmd("show-options", "-v", "-t", "=mo:", "mouse").Output(); strings.TrimSpace(string(out)) != "on" {
+		t.Errorf("EnableMouse: mo's mouse = %q, want on", out)
+	}
+	if err := c.KillSession("mo"); err != nil {
+		t.Fatalf("KillSession: %v", err)
+	}
+	if c.SessionExists() || c.SessionExistsNamed("mo") {
+		t.Error("session mo counted as existing with only mo-web alive")
+	}
+	if !web.SessionExists() {
+		t.Error("KillSession(mo) took mo-web with it")
+	}
+}

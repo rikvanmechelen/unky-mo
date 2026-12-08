@@ -77,14 +77,14 @@ func (c *Client) runTmux(args ...string) error {
 
 // SessionExists checks if the tmux session exists.
 func (c *Client) SessionExists() bool {
-	return c.tmuxCmd("has-session", "-t", c.SessionName).Run() == nil
+	return c.tmuxCmd("has-session", "-t", SessionTarget(c.SessionName)).Run() == nil
 }
 
 // SessionExistsNamed checks whether an arbitrary tmux session exists on the
 // same socket as this client. SessionExists hardcodes c.SessionName (always
 // "mo"); this variant is used for auxiliary sessions like mo-terms.
 func (c *Client) SessionExistsNamed(name string) bool {
-	return c.tmuxCmd("has-session", "-t", name).Run() == nil
+	return c.tmuxCmd("has-session", "-t", SessionTarget(name)).Run() == nil
 }
 
 // NewDetachedSession creates a new detached tmux session with the given
@@ -122,7 +122,7 @@ func (c *Client) StartPersistentSession(name, cwd, command string) error {
 	if cwd != "" {
 		args = append(args, "-c", cwd)
 	}
-	args = append(args, command, ";", "set-window-option", "-t", name+":", "remain-on-exit", "on")
+	args = append(args, command, ";", "set-window-option", "-t", SessionTarget(name), "remain-on-exit", "on")
 	return c.runTmux(args...)
 }
 
@@ -134,7 +134,7 @@ func (c *Client) RespawnPane(target, command string) error {
 
 // SetSessionOption sets a tmux session option (set-option -t <session>).
 func (c *Client) SetSessionOption(session, option, value string) error {
-	return c.runTmux("set-option", "-t", session, option, value)
+	return c.runTmux("set-option", "-t", SessionTarget(session), option, value)
 }
 
 // BindKey binds a key in the given key table to a tmux command. key is
@@ -157,7 +157,7 @@ func (c *Client) UnbindKey(table, key string) error {
 // without switching focus. Used by the sidebar to park terminal tabs in
 // mo-terms when the drawer closes.
 func (c *Client) BreakPaneToSession(paneID, sessionName string) error {
-	return c.runTmux("break-pane", "-d", "-s", paneID, "-t", sessionName+":")
+	return c.runTmux("break-pane", "-d", "-s", paneID, "-t", SessionTarget(sessionName))
 }
 
 // SelectWindowByPane selects the window containing the given pane. tmux
@@ -183,7 +183,7 @@ func (c *Client) DisplayPopupAttach(session, cwd, title string) error {
 	if c.SocketName != "" {
 		args = append(args, "-L", c.SocketName)
 	}
-	args = append(args, "attach-session", "-t", session)
+	args = append(args, "attach-session", "-t", SessionTarget(session))
 	return c.runTmux(args...)
 }
 
@@ -200,7 +200,7 @@ func (c *Client) CreateSession() error {
 // drag borders). Idempotent — safe to call on every launch. Silently no-ops if the
 // session does not exist.
 func (c *Client) EnableMouse() {
-	c.runTmux("set-option", "-t", c.SessionName, "mouse", "on")
+	c.runTmux("set-option", "-t", SessionTarget(c.SessionName), "mouse", "on")
 }
 
 // CreateWindow creates a new window in the session. The returned target uses
@@ -213,7 +213,7 @@ func (c *Client) CreateWindow(name, cwd string) (string, error) {
 	// web dashboard, restore-after-suspend) don't yank the user's view.
 	// -P -F captures the new window's stable ID so the target is unambiguous.
 	args := []string{
-		"new-window", "-d", "-a", "-t", c.SessionName, "-n", name, "-c", cwd,
+		"new-window", "-d", "-a", "-t", SessionTarget(c.SessionName), "-n", name, "-c", cwd,
 		"-P", "-F", "#{window_id}",
 	}
 	cmd := c.tmuxCmd(args...)
@@ -349,7 +349,7 @@ func (c *Client) DetachClient() error {
 
 // ListWindows returns the names of windows in the session.
 func (c *Client) ListWindows() ([]Window, error) {
-	cmd := c.tmuxCmd("list-windows", "-t", c.SessionName, "-F", windowListFormat)
+	cmd := c.tmuxCmd("list-windows", "-t", SessionTarget(c.SessionName), "-F", windowListFormat)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("%s", strings.TrimSpace(string(out)))
@@ -387,7 +387,7 @@ func (c *Client) ListSessions() ([]string, error) {
 // KillSession kills a tmux session by name. Returns nil if the session
 // doesn't exist (tmux prints to stderr but the caller shouldn't care).
 func (c *Client) KillSession(name string) error {
-	return c.runTmux("kill-session", "-t", name)
+	return c.runTmux("kill-session", "-t", SessionTarget(name))
 }
 
 // RenameWindow renames an existing tmux window. Target can be any tmux
@@ -400,7 +400,7 @@ func (c *Client) RenameWindow(target, newName string) error {
 // Used to distinguish Claude processes spawned under mo (descendants of one of
 // these PIDs) from orphans running elsewhere on the host.
 func (c *Client) PanePIDs() (map[int]bool, error) {
-	cmd := c.tmuxCmd("list-panes", "-s", "-t", c.SessionName, "-F", "#{pane_pid}")
+	cmd := c.tmuxCmd("list-panes", "-s", "-t", SessionTarget(c.SessionName), "-F", "#{pane_pid}")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("%s", strings.TrimSpace(string(out)))
@@ -613,12 +613,12 @@ func (c *Client) SetWindowRemainOnExit(target string, on bool) {
 // SetSessionHook installs a session-level tmux hook. Unlike SetWindowHook,
 // this survives individual window destruction.
 func (c *Client) SetSessionHook(hookName, command string) {
-	c.runTmux("set-hook", "-t", c.SessionName, hookName, command)
+	c.runTmux("set-hook", "-t", SessionTarget(c.SessionName), hookName, command)
 }
 
 // UnsetSessionHook removes a session-level tmux hook.
 func (c *Client) UnsetSessionHook(hookName string) {
-	c.runTmux("set-hook", "-u", "-t", c.SessionName, hookName)
+	c.runTmux("set-hook", "-u", "-t", SessionTarget(c.SessionName), hookName)
 }
 
 // KillServer terminates the tmux server associated with this Client's socket.

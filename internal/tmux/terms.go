@@ -40,7 +40,7 @@ func parseTermPanes(out string) []TermPane {
 // ListSessionPanes lists every pane in every window of the named session
 // (e.g. a mo-terms parking session). A missing session is an error.
 func (c *Client) ListSessionPanes(session string) ([]TermPane, error) {
-	out, err := c.tmuxCmd("list-panes", "-s", "-t", session+":", "-F", termPaneFormat).CombinedOutput()
+	out, err := c.tmuxCmd("list-panes", "-s", "-t", SessionTarget(session), "-F", termPaneFormat).CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("list-panes: %s", strings.TrimSpace(string(out)))
 	}
@@ -73,7 +73,7 @@ func (c *Client) WindowOption(target, option string) string {
 // session and returns its pane ID. Used to create terminals directly in a
 // mo-terms parking session, without touching any visible layout.
 func (c *Client) NewWindowInSession(session, cwd string) (string, error) {
-	args := []string{"new-window", "-d", "-t", session + ":", "-P", "-F", "#{pane_id}"}
+	args := []string{"new-window", "-d", "-t", SessionTarget(session), "-P", "-F", "#{pane_id}"}
 	if cwd != "" {
 		args = append(args, "-c", cwd)
 	}
