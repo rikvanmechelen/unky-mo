@@ -519,6 +519,21 @@ body.is-resizing-rail { cursor: col-resize; user-select: none; }
 .chat-nav__wordmark { font-size: 30px; line-height: 30px; font-weight: 700; letter-spacing: var(--tracking-bold); }
 .chat-nav__back { align-self: flex-start; font-size: 13px; line-height: 1.25; }
 .chat-nav__restart { align-self: flex-start; font-size: 13px; line-height: 1.25; font-weight: 400; }
+
+/* The machine chip (machine-chip.js): this machine's name and badge, a
+   link back to the launcher's list. */
+.machine-chip { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; font-size: 13px; line-height: 1.25; color: var(--ink); text-decoration: none; border-bottom: 0; }
+.machine-chip__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-bottom: 1px solid currentColor; }
+.machine-chip:hover .machine-chip__name { color: var(--ink-3); }
+.machine-chip:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.dash-header__machine, .chat-nav__machine { align-self: flex-start; }
+.chat-bar__machine { display: none; flex: 0 1 auto; }
+.machine-badge { flex: none; padding: 1px 6px; border-radius: 3px; font-size: 11px; font-weight: 700; line-height: 1.4; white-space: nowrap; background: var(--ink-3); color: var(--paper); }
+.machine-badge--blue { background: var(--blue); color: var(--paper); }
+.machine-badge--green { background: var(--green); color: var(--paper); }
+.machine-badge--yellow { background: var(--yellow); color: var(--on-yellow); }
+.machine-badge--red { background: var(--red); color: var(--paper); }
+.machine-badge--purple { background: var(--purple); color: var(--paper); }
 .chat-nav__list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
 .chat-nav__empty { padding: 0 20px; font-size: 13px; color: var(--ink-3); font-style: italic; }
 .chat-nav__usage { flex: none; padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); }
@@ -1655,6 +1670,7 @@ button.file-row.graph-file:hover { background: var(--surface-2); }
   .chat-shell:not(.is-overview) > .chat-nav > * { width: 100%; }
   .chat-shell.overlay-nav .rail-tab--left { position: fixed; left: calc(100vw - 28px); z-index: 31; }
   .chat-bar__back { display: inline; }
+  .chat-bar__machine { display: inline-flex; max-width: 30vw; }
   .chat-bar__stop-more { display: none; }
   /* One line on a phone: the checkout/branch meta goes, and a long title
      ellipsizes before Stop and the status badge would wrap. */
