@@ -5,7 +5,7 @@
 // CORE_RELEASE is the launcher's release. Raise it whenever a core file
 // changes (the Go test TestCoreReleaseTable says so): installed apps only
 // take a core with a higher release.
-const CORE_RELEASE = 4;
+const CORE_RELEASE = 5;
 
 // HUB_PROTOCOL is the hub API and message version this launcher speaks
 // (HubProtocol in Go). Machines one version away still work.
@@ -138,8 +138,17 @@ function orderCandidates(machine) {
   return [...machine.candidates].sort((a, b) => rank(a) - rank(b) || b.lastOk - a.lastOk);
 }
 
+// SIGNIN is probe's answer for an address that answers with a redirect:
+// a sign-in in front of mo (Google IAP, docs/plans/pwa.md "Behind a
+// sign-in proxy"). mo's own hello never redirects. It names no machine, so
+// "hello.machine === id" checks treat it as not this machine.
+const SIGNIN = Object.freeze({ signin: true });
+
 // probe asks url for its hello, giving up after timeoutMs. null when it
-// doesn't answer as unky-mo.
+// doesn't answer as unky-mo, SIGNIN when a sign-in stands in front of it.
+// Cookies go only to this page's own origin ("same-origin"): behind a
+// sign-in proxy its session cookie is what lets the hello through, while
+// another machine's hello never carries anything of this address's.
 async function probe(url, env) {
   const ctrl = typeof AbortController === "function" ? new AbortController() : null;
   let timer;
@@ -151,7 +160,8 @@ async function probe(url, env) {
   });
   const ask = (async () => {
     try {
-      const res = await env.fetch(url + "/api/hub/hello", { cache: "no-store", credentials: "omit", mode: "cors", signal: ctrl ? ctrl.signal : undefined });
+      const res = await env.fetch(url + "/api/hub/hello", { cache: "no-store", credentials: "same-origin", mode: "cors", redirect: "manual", signal: ctrl ? ctrl.signal : undefined });
+      if (res.type === "opaqueredirect") return SIGNIN;
       if (!res.ok) return null;
       const hello = await res.json();
       return hello && hello.app === "unky-mo" && isMachineID(hello.machine) ? hello : null;
@@ -164,11 +174,24 @@ async function probe(url, env) {
   return out;
 }
 
+// SIGNIN_RETRY_MS: the launcher goes to an address's sign-in by itself at
+// most once in this long. A sign-in that comes back without working (or a
+// network that drops on the way) would otherwise bounce between the
+// launcher and the sign-in page.
+const SIGNIN_RETRY_MS = 60000;
+
+// autoSignin says whether to go to the sign-in now, given when the last
+// automatic try was (0: never).
+function autoSignin(lastAt, now) {
+  return !(lastAt > 0 && now - lastAt >= 0 && now - lastAt < SIGNIN_RETRY_MS);
+}
+
 // findMachine finds the address machine id answers at: the best candidate
 // gets a head start, then every candidate is tried at once. The first
 // hello naming the machine wins; another machine at an address (the same
-// IP on another network) doesn't count. null when none answers.
-function findMachine(id, machine, env) {
+// IP on another network) doesn't count. null when none answers; the
+// addresses that asked for a sign-in are added to signins, when given.
+function findMachine(id, machine, env, signins) {
   const order = orderCandidates(machine);
   if (!order.length) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -184,7 +207,10 @@ function findMachine(id, machine, env) {
         resolve(null);
       }
     };
-    const run = (c) => probe(c.url, env).then((hello) => finish(hello && hello.machine === id ? c.url : null));
+    const run = (c) => probe(c.url, env).then((hello) => {
+      if (hello === SIGNIN && signins) signins.add(c.url);
+      finish(hello && hello.machine === id ? c.url : null);
+    });
     const [first, ...rest] = order;
     run(first);
     if (rest.length) env.setTimeout(() => { if (!done) rest.forEach(run); }, order[0].lastOk ? env.headStartMs : 0);
@@ -374,7 +400,7 @@ function requestedMachine(params, hub) {
 if (typeof module === "object" && module.exports) {
   module.exports = {
     CORE_RELEASE, loginState, normalizeAddress, loadHub, saveHub, learnMachine, mergeAddrs, addManual, markFailed,
-    orderCandidates, probe, findMachine, targetPath, forwardDecision, isMachineID, safeNext, hubDeviceLabel,
+    orderCandidates, probe, SIGNIN, autoSignin, findMachine, targetPath, forwardDecision, isMachineID, safeNext, hubDeviceLabel,
     loadTokens, saveToken, dropToken, frameMessage, shouldEmbed,
     coreUpdate, baseWarning, protocolCheck, HUB_PROTOCOL, pushScope, requestedMachine, keyBytes, sameKeyBytes,
   };

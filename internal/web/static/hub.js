@@ -34,6 +34,7 @@
     headStartMs: 600,
   };
   const found = {}; // machine id -> url that answered, null when none did
+  const signins = new Set(); // addresses that answered with a sign-in (SIGNIN)
   let ownUp = false; // this address answered
   const probing = new Set();
 
@@ -84,11 +85,20 @@
       dot.setAttribute("aria-hidden", "true");
       const text = el("div", "machine__text");
       text.append(el("div", "machine__name", m.name || id.slice(0, 8)));
-      const state = up ? best : probing.has(id) ? "looking…" : found[id] === null ? `not answering (${m.candidates.length} address${m.candidates.length === 1 ? "" : "es"} tried)` : best;
+      const signinAt = !up && m.candidates.map((c) => c.url).find((u) => signins.has(u));
+      const state = up ? best : probing.has(id) ? "looking…" : signinAt ? `needs a sign-in at ${signinAt}` : found[id] === null ? `not answering (${m.candidates.length} address${m.candidates.length === 1 ? "" : "es"} tried)` : best;
       text.append(el("div", "machine__addr", state));
-      const open = el("button", up ? "btn" : "btn btn--quiet", up ? "Open" : "Try");
+      const open = el("button", up ? "btn" : "btn btn--quiet", up ? "Open" : signinAt ? "Sign in" : "Try");
       open.type = "button";
       open.disabled = !best;
+      if (signinAt) {
+        // Its sign-in can't happen in this app's frame (a third-party
+        // cookie): open the machine in its own tab.
+        open.addEventListener("click", () => openTab(signinAt + target));
+        li.append(dot, text, open);
+        list.append(li);
+        continue;
+      }
       // "Try" opens the best address directly, so a certificate this device
       // doesn't trust shows the browser's own error.
       open.addEventListener("click", () => (up ? openMachine(id, best) : (location.href = pageAt(best))));
@@ -124,7 +134,9 @@
 
   async function fetchCore(base) {
     try {
-      const res = await fetch(base + "/api/hub/core", { cache: "no-store", credentials: "omit" });
+      // Cookies for this address only (a sign-in proxy's session); another
+      // machine's core is public.
+      const res = await fetch(base + "/api/hub/core", { cache: "no-store", credentials: "same-origin" });
       return res.ok ? await res.json() : null;
     } catch {
       return null;
@@ -243,6 +255,7 @@
       setStatus(`${name} doesn't answer at ${base}.`);
       return;
     }
+    if (hello === SIGNIN) return needsSignin(name, base, path);
     if (hello.machine !== id) {
       setStatus(`Another machine answers at ${base}.`);
       return;
@@ -293,6 +306,14 @@
     if (hello && hello.machine === id) {
       relocating = false; // a hiccup: the address still answers
       return;
+    }
+    if (hello === SIGNIN) {
+      relocating = false;
+      const base = frameOrigin;
+      closeFrame();
+      signins.add(base);
+      render();
+      return needsSignin(hub.machines[id].name || "The machine", base, framePath);
     }
     const url = await findMachine(id, hub.machines[id], env);
     relocating = false;
@@ -358,7 +379,7 @@
     let decided = false; // act on the first decision only: later answers only update the list
     await new Promise((resolve) => {
       for (const id of ids) {
-        findMachine(id, hub.machines[id], env).then((url) => {
+        findMachine(id, hub.machines[id], env, signins).then((url) => {
           probing.delete(id);
           found[id] = url;
           const now = Date.now();
@@ -382,6 +403,10 @@
     });
     if (decided && ownUp) return;
     const up = ids.filter((id) => found[id]).length;
+    if (!up && signins.size) {
+      setStatus("Your machines ask for a sign-in here. Sign in to one in its own tab, or open the app installed from its address.");
+      return;
+    }
     setStatus(up ? `${up} of ${ids.length} machine${ids.length === 1 ? "" : "s"} answer${up === 1 ? "s" : ""} here.` : "None of your machines answer on this network. Add an address below.");
   }
 
@@ -628,9 +653,44 @@
     note("Try again?", { label: "Retry", run: () => location.reload() });
   }
 
+  function openTab(url) {
+    window.open(url, "_blank", "noopener");
+  }
+
+  // needsSignin: another machine answers with a sign-in in front of it.
+  // That sign-in's cookie would be a third-party cookie in this app's frame
+  // (Safari blocks those), so the machine opens in its own tab instead.
+  function needsSignin(name, base, path) {
+    setStatus(`${name} asks for a sign-in at ${base}.`);
+    note("It can't be shown inside this app.", { label: "Open in a tab", run: () => openTab(base + path) });
+  }
+
+  // signinHere: this address answers with a sign-in (a sign-in proxy whose
+  // session ran out). The worker serves this launcher from its cache, so
+  // only a navigation reaches the sign-in: go to the page, which the
+  // worker passes to the network, at most once a minute (autoSignin).
+  function signinHere() {
+    let last = 0;
+    try {
+      last = Number(sessionStorage.getItem("mo.hub.signin")) || 0;
+      sessionStorage.setItem("mo.hub.signin", String(Date.now()));
+    } catch {
+      last = Date.now(); // can't remember the try: don't go by itself
+    }
+    const page = target;
+    if (autoSignin(last, Date.now())) {
+      setStatus("This address asks for a sign-in. Opening it…");
+      location.assign(page);
+      return;
+    }
+    setStatus("This address asks for a sign-in, and the last one didn't get through.");
+    note("Try again?", { label: "Sign in", run: () => location.assign(page) });
+  }
+
   async function main() {
     render();
     const own = await probe(location.origin, env);
+    if (own === SIGNIN) return signinHere();
     if (!own) return findAll();
 
     ownUp = true;
@@ -643,7 +703,7 @@
       hub = { ...hub, last: wanted.id };
       probing.add(wanted.id);
       render();
-      const url = await findMachine(wanted.id, hub.machines[wanted.id], env);
+      const url = await findMachine(wanted.id, hub.machines[wanted.id], env, signins);
       probing.delete(wanted.id);
       found[wanted.id] = url;
       render();
@@ -684,6 +744,10 @@
     const hello = await probe(url, env);
     if (!hello) {
       err.textContent = `Nothing answers as Unky Mo at ${url}, or this device doesn't trust its certificate.`;
+      return;
+    }
+    if (hello === SIGNIN) {
+      err.textContent = `${url} asks for a sign-in first, which this app can't do in its frame. Open it in a tab, or install the app from there.`;
       return;
     }
     hub = addManual(hub, hello, url, Date.now());

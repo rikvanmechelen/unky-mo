@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   CORE_RELEASE, normalizeAddress, loadHub, saveHub, learnMachine, mergeAddrs, orderCandidates,
-  probe, findMachine, targetPath, forwardDecision,
+  probe, SIGNIN, autoSignin, findMachine, targetPath, forwardDecision,
 } = require("../static/hub-model.js");
 
 function memStorage() {
@@ -95,7 +95,8 @@ function fakeNet(table) {
       if (!row || row.never) return;
       env.setTimeout(() => {
         if (row.fail) reject(new TypeError("Failed to fetch"));
-        else resolve({ ok: true, json: async () => ({ app: "unky-mo", machine: row.machine, name: "n", protocol: 1 }) });
+        else if (row.signin) resolve({ type: "opaqueredirect", ok: false, status: 0 });
+        else resolve({ ok: true, type: "cors", json: async () => ({ app: "unky-mo", machine: row.machine, name: "n", protocol: 1 }) });
       }, row.delay || 0);
     }),
     // advance runs timers due by now+ms, in order, letting promises settle.
@@ -125,6 +126,40 @@ test("probe returns the hello, or null on failure or timeout", async () => {
   assert.equal(a.machine, ID);
   assert.equal(b, null);
   assert.equal(c, null);
+});
+
+test("probe: a sign-in in front of an address is SIGNIN; cookies only to this origin, redirects not followed", async () => {
+  const net = fakeNet({ "https://iap:1": { signin: true } });
+  const seen = [];
+  const fetch0 = net.fetch;
+  net.fetch = (url, opts) => { seen.push(opts); return fetch0(url, opts); };
+  const p = probe("https://iap:1", { ...net, timeoutMs: 2500 });
+  await net.advance(10);
+  assert.equal(await p, SIGNIN);
+  assert.equal(seen[0].redirect, "manual");
+  assert.equal(seen[0].credentials, "same-origin");
+});
+
+test("findMachine: an address asking for a sign-in is noted, not found", async () => {
+  const machine = { candidates: [{ url: "https://iap:1", source: "learned", lastOk: 1, lastFail: 0 }, { url: "https://down:1", source: "reported", lastOk: 0, lastFail: 0 }] };
+  const net = fakeNet({ "https://iap:1": { signin: true }, "https://down:1": { fail: true } });
+  const signins = new Set();
+  const found = findMachine(ID, machine, { ...net, headStartMs: 600, timeoutMs: 2500 }, signins);
+  await net.advance(4000);
+  assert.equal(await found, null);
+  assert.deepEqual([...signins], ["https://iap:1"]);
+  // signins is optional
+  const net2 = fakeNet({ "https://iap:1": { signin: true } });
+  const found2 = findMachine(ID, machine, { ...net2, headStartMs: 600, timeoutMs: 2500 });
+  await net2.advance(4000);
+  assert.equal(await found2, null);
+});
+
+test("autoSignin: at most once a minute by itself", () => {
+  assert.equal(autoSignin(0, 1000), true);
+  assert.equal(autoSignin(1000, 30000), false);
+  assert.equal(autoSignin(1000, 61001), true);
+  assert.equal(autoSignin(5000, 1000), true, "a clock that went back doesn't block it");
 });
 
 test("findMachine: the last good address gets a head start, a wrong machine is ignored", async () => {

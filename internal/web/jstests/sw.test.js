@@ -108,6 +108,19 @@ test("a navigation goes to the network, and falls back to the core's entry", asy
   assert.equal(await res.text(), "<p>core 1</p>");
 });
 
+// Behind a sign-in proxy (Google IAP) whose session ran out, a navigation
+// is answered with a redirect to the sign-in. The browser fetches a
+// navigation with redirect "manual", so it arrives as an opaque redirect,
+// which must reach the browser (to follow), not be taken for offline.
+test("a navigation answered with a sign-in redirect is passed through", async () => {
+  const caches = fakeCaches();
+  const redirect = { type: "opaqueredirect", status: 0, ok: false };
+  const e = env(caches, async () => redirect);
+  await install(env(caches), core(1));
+  assert.equal(await sw.handleFetch(nav("/"), e), redirect);
+  assert.equal(await sw.handleFetch(nav("/chat?window=@3"), e), redirect);
+});
+
 test("a navigation that hangs falls back after the timeout", async () => {
   const caches = fakeCaches();
   const e = { ...env(caches, () => new Promise(() => {})), timeoutMs: 20 };

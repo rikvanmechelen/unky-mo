@@ -19,6 +19,7 @@ var coreReleases = map[int]string{
 	2: "d8e2c4d2810618f7056a442b66ebccc0",
 	3: "85d1bad87a8023325a6d131810e02144",
 	4: "15fcec3130a1400b5d24b7654a5bc133",
+	5: "a7ae394b9f6561759bca5288c6e510f9",
 }
 
 func TestCoreReleaseTable(t *testing.T) {
