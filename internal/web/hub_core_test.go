@@ -150,3 +150,35 @@ func TestHubProtocolMatchesLauncher(t *testing.T) {
 		t.Fatalf("hub-model.js HUB_PROTOCOL = %q, HubProtocol = %d: they must agree", m, HubProtocol)
 	}
 }
+
+// TestManifestMachinesShortcut: a long press on the app's icon offers the
+// launcher's list (docs/plans/machine-switch.md). A shortcut is part of the
+// manifest, which only reaches installed apps with a newer mo_version.
+func TestManifestMachinesShortcut(t *testing.T) {
+	raw, err := staticFiles.ReadFile("static/manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Version   int `json:"mo_version"`
+		Shortcuts []struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"shortcuts"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Version < 2 {
+		t.Errorf("mo_version %d: a manifest change needs a new version", m.Version)
+	}
+	found := false
+	for _, s := range m.Shortcuts {
+		if s.Name == "Machines" && s.URL == "/hub?stay=1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no Machines shortcut to /hub?stay=1: %+v", m.Shortcuts)
+	}
+}
