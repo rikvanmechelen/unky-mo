@@ -1,5 +1,6 @@
-// Terminal drawer for the chat view: the browser side of the sidebar's
-// terminal drawer. Tabs list the window's terminals (the one shown in the
+// Terminal drawer for the chat view (the browser side of the sidebar's
+// terminal drawer) and the home screen (shells in the home directory, tied
+// to no window: createTerminalDrawer's opts.api). Tabs list the window's terminals (the one shown in the
 // tmux drawer, plus those parked in its mo-terms session); the output pane
 // mirrors the selected one, colours and cursor included, via tmux
 // capture-pane (nothing is attached; a parked terminal is resized to this view,
@@ -271,11 +272,17 @@ function renderScreen(screen, showCursor) {
   return frag;
 }
 
-function createTerminalDrawer(root) {
+// opts: api(id) gives the terminals' base path (default: the window id's
+// drawer), shells: false leaves out Claude's Bash shells, heightKey is
+// where the output's height is remembered.
+function createTerminalDrawer(root, opts = {}) {
+  const withShells = opts.shells !== false;
+  const heightKey = opts.heightKey || TERM_HEIGHT_KEY;
   const tabsEl = el("div", { class: "term-drawer__tabs" });
   const newBtn = el("button", { class: "term-drawer__new", type: "button", text: "New terminal" });
   const toggleBtn = el("button", { class: "term-drawer__toggle", type: "button", text: "Hide" });
   const closeBtn = el("button", { class: "term-drawer__toggle", type: "button", text: "Close", title: "Close this terminal" });
+  const fullBtn = el("button", { class: "term-drawer__toggle", type: "button", "aria-pressed": "false" });
   const errorEl = el("span", { class: "term-drawer__error" });
   const emptyEl = el("span", { class: "term-drawer__empty", text: "No terminals" });
   const outputEl = el("pre", { class: "term-drawer__output" });
@@ -312,7 +319,7 @@ function createTerminalDrawer(root) {
   });
   root.replaceChildren(
     handle,
-    el("div", { class: "term-drawer__bar" }, [tabsEl, emptyEl, newBtn, el("span", { class: "term-drawer__spacer" }), errorEl, liveBtn, closeBtn, toggleBtn]),
+    el("div", { class: "term-drawer__bar" }, [tabsEl, emptyEl, newBtn, el("span", { class: "term-drawer__spacer" }), errorEl, liveBtn, fullBtn, closeBtn, toggleBtn]),
     body
   );
 
@@ -322,6 +329,7 @@ function createTerminalDrawer(root) {
   let shells = []; // Claude's own Bash-tool shells: read-only tabs
   let selected = null; // tab key: a pane id (no "%"), or "s<pid>" for a shell
   let open = false; // collapsed until a tab, Show or New terminal opens it; the open tab or Hide collapses it
+  let full = false; // full screen: the drawer covers the whole page
   let tabsKey = null; // last rendered tab data — unchanged polls don't rebuild (keeps clicks)
   let lastOutput = null;
   let lastScreen = null; // the selected terminal's last capture, redrawn when focus moves
@@ -338,7 +346,7 @@ function createTerminalDrawer(root) {
   let pending = []; // live keystrokes not sent yet
   let sending = false;
 
-  const base = () => `/api/sessions/${encodeURIComponent(windowID)}/terminals`;
+  const base = () => opts.api ? opts.api(windowID) : `/api/sessions/${encodeURIComponent(windowID)}/terminals`;
 
   function setError(msg) {
     errorEl.textContent = msg || "";
@@ -400,7 +408,12 @@ function createTerminalDrawer(root) {
     toggleBtn.hidden = !any;
     toggleBtn.textContent = open ? "Hide" : "Show";
     body.hidden = !open || !any;
-    handle.hidden = body.hidden;
+    if (full && body.hidden) setFull(false);
+    fullBtn.hidden = !any;
+    fullBtn.textContent = full ? "Exit full screen" : "Full screen";
+    fullBtn.title = full ? "Back to the page (Esc when the terminal doesn't have the keyboard)" : "Fill the window with the terminal";
+    fullBtn.setAttribute("aria-pressed", String(full));
+    handle.hidden = body.hidden || full;
     if (!body.hidden) applyHeight(height);
     const writable = !!selected && !isShell(selected); // shells are read-only
     form.hidden = !writable || live;
@@ -429,7 +442,7 @@ function createTerminalDrawer(root) {
   // capture's scrollback just fills the extra room.
   let height = (() => {
     try {
-      const v = parseInt(localStorage.getItem(TERM_HEIGHT_KEY), 10);
+      const v = parseInt(localStorage.getItem(heightKey), 10);
       if (v >= TERM_HEIGHT_MIN) return v;
     } catch {}
     return TERM_HEIGHT_DEFAULT;
@@ -439,8 +452,10 @@ function createTerminalDrawer(root) {
   // TERM_TRANSCRIPT_MIN: the transcript is the flexible part, so whatever
   // it has above that minimum can go to the drawer.
   function maxHeight() {
+    if (body.hidden) return Infinity;
     const transcript = root.parentElement && root.parentElement.querySelector(".chat-transcript");
-    if (!transcript || body.hidden) return Infinity;
+    // No transcript (the home screen): most of the window.
+    if (!transcript) return Math.max(TERM_HEIGHT_MIN, Math.round(window.innerHeight * 0.8));
     return Math.max(TERM_HEIGHT_MIN, outputEl.offsetHeight + transcript.clientHeight - TERM_TRANSCRIPT_MIN);
   }
 
@@ -458,7 +473,7 @@ function createTerminalDrawer(root) {
 
   function setHeight(h) {
     height = applyHeight(h);
-    try { localStorage.setItem(TERM_HEIGHT_KEY, String(height)); } catch {}
+    try { localStorage.setItem(heightKey, String(height)); } catch {}
     syncSize();
   }
 
@@ -623,7 +638,7 @@ function createTerminalDrawer(root) {
       const [list, shellList] = await Promise.all([
         call("GET", base()),
         // No live session (yet) means no shells, not an error.
-        call("GET", `/api/sessions/${encodeURIComponent(windowID)}/shells`).catch(() => []),
+        withShells ? call("GET", `/api/sessions/${encodeURIComponent(windowID)}/shells`).catch(() => []) : [],
       ]);
       if (g !== gen) return;
       terminals = list || [];
@@ -816,6 +831,51 @@ function createTerminalDrawer(root) {
     }
   });
 
+  // Full screen: the drawer covers the page (position: fixed), the output
+  // takes all the room, and the parked terminal is resized to it. Its height
+  // follows the visual viewport, so a phone's keyboard doesn't cover the
+  // prompt.
+  function fitViewport() {
+    const vv = window.visualViewport;
+    if (!full) {
+      root.style.removeProperty("--term-vh");
+      root.style.removeProperty("--term-vt");
+      return;
+    }
+    root.style.setProperty("--term-vh", `${Math.round(vv ? vv.height : window.innerHeight)}px`);
+    root.style.setProperty("--term-vt", `${Math.round(vv ? vv.offsetTop : 0)}px`);
+  }
+  function setFull(on) {
+    if (on === full) return;
+    full = on;
+    root.classList.toggle("is-fullscreen", full);
+    document.documentElement.classList.toggle("has-term-fullscreen", full);
+    fitViewport();
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", () => { fitViewport(); syncSizeSoon(); });
+    window.visualViewport.addEventListener("scroll", fitViewport);
+  }
+
+  fullBtn.addEventListener("click", () => {
+    setFull(!full);
+    if (full) open = true;
+    render();
+    if (!full && !body.hidden) applyHeight(height);
+    focusInput();
+    refreshOutput();
+    syncSizeSoon();
+  });
+
+  // Esc leaves full screen, unless the terminal has the keyboard (then Esc
+  // is the shell's).
+  document.addEventListener("keydown", (e) => {
+    if (!full || e.key !== "Escape" || e.defaultPrevented) return;
+    if (document.activeElement === sink || document.activeElement === input) return;
+    e.preventDefault();
+    fullBtn.click();
+  });
+
   toggleBtn.addEventListener("click", () => {
     open = !open;
     render();
@@ -846,6 +906,7 @@ function createTerminalDrawer(root) {
       gen++;
       available = false;
       windowID = id;
+      setFull(false);
       terminals = [];
       shells = [];
       selected = null;

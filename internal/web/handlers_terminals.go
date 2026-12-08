@@ -47,13 +47,12 @@ func (s *Server) ownedTerminal(w http.ResponseWriter, r *http.Request) (string, 
 }
 
 func (s *Server) ownedTerminalInfo(w http.ResponseWriter, r *http.Request) (ops.Terminal, bool) {
-	windowID, pane := r.PathValue("windowID"), r.PathValue("pane")
-	row, ok := s.windowRow(windowID)
+	sc, ok := s.terminalScope(w, r)
 	if !ok {
-		writeError(w, http.StatusNotFound, fmt.Errorf("no window %s", windowID))
 		return ops.Terminal{}, false
 	}
-	terms, err := s.deps.Terminals.List(row)
+	pane := r.PathValue("pane")
+	terms, err := sc.list()
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return ops.Terminal{}, false
@@ -63,18 +62,44 @@ func (s *Server) ownedTerminalInfo(w http.ResponseWriter, r *http.Request) (ops.
 			return t, true
 		}
 	}
-	writeError(w, http.StatusNotFound, fmt.Errorf("no terminal %s in window %s", pane, windowID))
+	writeError(w, http.StatusNotFound, fmt.Errorf("no terminal %s in %s", pane, sc.name))
 	return ops.Terminal{}, false
 }
 
-func (s *Server) handleTerminals(w http.ResponseWriter, r *http.Request) {
+// termScope is the set of terminals a request addresses: a window's drawer
+// terminals (/api/sessions/{windowID}/terminals) or the home screen's,
+// which belong to no window (/api/home/terminals).
+type termScope struct {
+	name string
+	list func() ([]ops.Terminal, error)
+	new  func() (string, error)
+}
+
+// terminalScope resolves the request's scope, writing a 404 for a window
+// with no state row.
+func (s *Server) terminalScope(w http.ResponseWriter, r *http.Request) (termScope, bool) {
 	windowID := r.PathValue("windowID")
+	if windowID == "" {
+		return termScope{name: "home", list: s.deps.Terminals.ListHome, new: s.deps.Terminals.NewHome}, true
+	}
 	row, ok := s.windowRow(windowID)
 	if !ok {
 		writeError(w, http.StatusNotFound, fmt.Errorf("no window %s", windowID))
+		return termScope{}, false
+	}
+	return termScope{
+		name: "window " + windowID,
+		list: func() ([]ops.Terminal, error) { return s.deps.Terminals.List(row) },
+		new:  func() (string, error) { return s.deps.Terminals.New(row) },
+	}, true
+}
+
+func (s *Server) handleTerminals(w http.ResponseWriter, r *http.Request) {
+	sc, ok := s.terminalScope(w, r)
+	if !ok {
 		return
 	}
-	terms, err := s.deps.Terminals.List(row)
+	terms, err := sc.list()
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
@@ -91,17 +116,15 @@ func (s *Server) handleTerminals(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleNewTerminal opens a terminal for the window, parked in its
-// mo-terms session (see Terminals.New).
+// mo-terms session, or a home terminal (see Terminals.New, NewHome).
 func (s *Server) handleNewTerminal(w http.ResponseWriter, r *http.Request) {
-	windowID := r.PathValue("windowID")
-	row, ok := s.windowRow(windowID)
+	sc, ok := s.terminalScope(w, r)
 	if !ok {
-		writeError(w, http.StatusNotFound, fmt.Errorf("no window %s", windowID))
 		return
 	}
 	s.launchMu.Lock()
 	defer s.launchMu.Unlock()
-	id, err := s.deps.Terminals.New(row)
+	id, err := sc.new()
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return

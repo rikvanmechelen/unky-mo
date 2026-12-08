@@ -533,3 +533,13 @@ pollTickets();
 every(2000, pollState, { hiddenMs: 10000 }); // the tab icon follows it
 every(60000, pollProjects);
 every(60000, pollTickets);
+
+// The home screen's terminals: shells in the home directory, tied to no
+// window (terminal.js, /api/home/terminals).
+const homeTerm = createTerminalDrawer(document.getElementById("home-term"), {
+  api: () => "/api/home/terminals",
+  shells: false,
+  heightKey: "mo.homeTermHeight",
+});
+homeTerm.setWindow("home");
+homeTerm.setAvailable(true);

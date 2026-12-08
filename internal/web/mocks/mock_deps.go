@@ -1122,6 +1122,21 @@ func (mr *MockTerminalsMockRecorder) List(w any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "List", reflect.TypeOf((*MockTerminals)(nil).List), w)
 }
 
+// ListHome mocks base method.
+func (m *MockTerminals) ListHome() ([]ops.Terminal, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListHome")
+	ret0, _ := ret[0].([]ops.Terminal)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListHome indicates an expected call of ListHome.
+func (mr *MockTerminalsMockRecorder) ListHome() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListHome", reflect.TypeOf((*MockTerminals)(nil).ListHome))
+}
+
 // New mocks base method.
 func (m *MockTerminals) New(w state.ProjectState) (string, error) {
 	m.ctrl.T.Helper()
@@ -1135,6 +1150,21 @@ func (m *MockTerminals) New(w state.ProjectState) (string, error) {
 func (mr *MockTerminalsMockRecorder) New(w any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "New", reflect.TypeOf((*MockTerminals)(nil).New), w)
+}
+
+// NewHome mocks base method.
+func (m *MockTerminals) NewHome() (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "NewHome")
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// NewHome indicates an expected call of NewHome.
+func (mr *MockTerminalsMockRecorder) NewHome() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NewHome", reflect.TypeOf((*MockTerminals)(nil).NewHome))
 }
 
 // Paste mocks base method.

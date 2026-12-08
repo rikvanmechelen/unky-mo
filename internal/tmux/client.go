@@ -17,6 +17,11 @@ import (
 // preserves the shells.
 const MoTermsSession = "mo-terms"
 
+// HomeTermsSession holds the terminals opened from mo web's home screen,
+// which belong to no window. Not "mo-terms-…", so it can't collide with a
+// window's session (ops.TermSessionName) or be pruned as an orphan.
+const HomeTermsSession = "mo-home"
+
 // DetachedCols and DetachedRows are the size parked terminals start at.
 // Nothing is attached to a mo-terms session, so tmux would otherwise fall
 // back to 80x24; mo web resizes a pane to its browser once it's looked at.

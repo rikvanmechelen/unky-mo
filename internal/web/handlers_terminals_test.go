@@ -276,3 +276,85 @@ func TestCloseTerminal(t *testing.T) {
 		t.Errorf("foreign pane: want 404, got %d", rec.Code)
 	}
 }
+
+// homeFixture serves the home screen's terminals: %30 in the home session.
+// Window @5's terminals (%20, %21) are not home terminals.
+func homeFixture(t *testing.T) (*Server, *mock_web.MockTerminals) {
+	t.Helper()
+	srv, terms := termFixture(t)
+	terms.EXPECT().ListHome().Return([]ops.Terminal{{ID: "%30", Command: "zsh", Cwd: "/Users/me"}}, nil).AnyTimes()
+	return srv, terms
+}
+
+func TestHomeTerminalsList(t *testing.T) {
+	srv, _ := homeFixture(t)
+	rec := do(t, srv, http.MethodGet, "/api/home/terminals", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status: want 200, got %d: %s", rec.Code, rec.Body)
+	}
+	var got []terminalView
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := (terminalView{ID: "30", Name: "zsh me", Cwd: "/Users/me"}); len(got) != 1 || got[0] != want {
+		t.Errorf("want [%+v], got %+v", want, got)
+	}
+}
+
+// Home terminals are driven by the same handlers, checked against the
+// home list only.
+func TestHomeTerminalDrive(t *testing.T) {
+	srv, terms := homeFixture(t)
+	gomock.InOrder(
+		terms.EXPECT().NewHome().Return("%31", nil),
+		terms.EXPECT().Capture("%30").Return(tmux.Screen{Text: "$"}, nil),
+		terms.EXPECT().SendKeys("%30", []tmux.Key{{Text: "ls"}, {Name: "Enter"}}).Return(nil),
+		terms.EXPECT().Capture("%30").Return(tmux.Screen{Text: "$ ls"}, nil),
+		terms.EXPECT().Resize("%30", 120, 40).Return(nil),
+		terms.EXPECT().Interrupt("%30").Return(nil),
+		terms.EXPECT().Close("%30").Return(nil),
+	)
+	for _, c := range []struct{ method, path, body, want string }{
+		{http.MethodPost, "/api/home/terminals", "", `{"id":"31"}`},
+		{http.MethodGet, "/api/home/terminals/30/output", "", ""},
+		{http.MethodPost, "/api/home/terminals/30/keys", `{"keys":[{"text":"ls"},{"key":"Enter"}]}`, ""},
+		{http.MethodPost, "/api/home/terminals/30/size", `{"cols":120,"rows":40}`, `{"resized":true}`},
+		{http.MethodPost, "/api/home/terminals/30/interrupt", "", ""},
+		{http.MethodDelete, "/api/home/terminals/30", "", ""},
+	} {
+		rec := do(t, srv, c.method, c.path, c.body)
+		if rec.Code != http.StatusOK || (c.want != "" && strings.TrimSpace(rec.Body.String()) != c.want) {
+			t.Errorf("%s %s: got %d %s", c.method, c.path, rec.Code, rec.Body)
+		}
+	}
+}
+
+// A window's terminal (or Claude's pane) can't be reached through the home
+// routes, nor a home terminal through a window's. No drive expectations:
+// gomock fails on any call.
+func TestHomeTerminalsRejectForeignPane(t *testing.T) {
+	srv, _ := homeFixture(t)
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/home/terminals/21/output", ""},
+		{http.MethodGet, "/api/home/terminals/2/output", ""},
+		{http.MethodPost, "/api/home/terminals/20/keys", `{"keys":[{"key":"Enter"}]}`},
+		{http.MethodPost, "/api/home/terminals/21/input", `{"text":"ls"}`},
+		{http.MethodPost, "/api/home/terminals/21/size", `{"cols":80,"rows":24}`},
+		{http.MethodPost, "/api/home/terminals/21/interrupt", ""},
+		{http.MethodDelete, "/api/home/terminals/21", ""},
+		{http.MethodGet, "/api/sessions/@5/terminals/30/output", ""},
+		{http.MethodDelete, "/api/sessions/@5/terminals/30", ""},
+	} {
+		if rec := do(t, srv, c.method, c.path, c.body); rec.Code != http.StatusNotFound {
+			t.Errorf("%s %s: want 404, got %d", c.method, c.path, rec.Code)
+		}
+	}
+}
+
+func TestNewHomeTerminalError(t *testing.T) {
+	srv, terms := homeFixture(t)
+	terms.EXPECT().NewHome().Return("", errors.New("no server"))
+	if rec := do(t, srv, http.MethodPost, "/api/home/terminals", ""); rec.Code != http.StatusBadGateway {
+		t.Errorf("want 502, got %d", rec.Code)
+	}
+}

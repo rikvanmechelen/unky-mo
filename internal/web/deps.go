@@ -219,6 +219,11 @@ type Terminals interface {
 	// terminal shown in the tmux window: that one is the user's layout).
 	Resize(paneID string, cols, rows int) error
 	New(w state.ProjectState) (string, error)
+	// ListHome and NewHome are the home screen's terminals: shells in
+	// the home directory, parked in their own session (tmux.HomeTermsSession)
+	// and tied to no window.
+	ListHome() ([]ops.Terminal, error)
+	NewHome() (string, error)
 	Close(paneID string) error
 }
 
@@ -774,6 +779,40 @@ func (r realTerminals) New(w state.ProjectState) (string, error) {
 		return ghost, nil
 	}
 	return r.client.NewWindowInSession(session, w.Path)
+}
+
+// ListHome returns every pane in the home terminals' session.
+func (r realTerminals) ListHome() ([]ops.Terminal, error) {
+	if !r.client.SessionExistsNamed(tmux.HomeTermsSession) {
+		return nil, nil
+	}
+	panes, err := r.client.ListSessionPanes(tmux.HomeTermsSession)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ops.Terminal, 0, len(panes))
+	for _, p := range panes {
+		out = append(out, ops.Terminal{ID: p.ID, Command: p.Command, Cwd: p.Cwd})
+	}
+	return out, nil
+}
+
+// NewHome opens a shell in the home directory, in the home terminals'
+// session (created with the same settings as a window's mo-terms session,
+// so the first shell is the new terminal).
+func (r realTerminals) NewHome() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	ghost, err := ops.EnsureTermSession(r.client, tmux.HomeTermsSession, home)
+	if err != nil {
+		return "", err
+	}
+	if ghost != "" {
+		return ghost, nil
+	}
+	return r.client.NewWindowInSession(tmux.HomeTermsSession, home)
 }
 
 // realClaudePane captures Claude's pane through tmux.
