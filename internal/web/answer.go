@@ -26,6 +26,10 @@ import (
 //	───────
 //	  5. Chat about this
 //
+// With tabs, the last one is "Review your answers" over each question and
+// its answer, then "❯ 1. Submit answers" and "2. Cancel" (2.1.289 also
+// asks "Ready to submit your answers?"; 2.1.330 doesn't).
+//
 // Its keys, found by driving it: a digit toggles that row of a multiSelect
 // question without moving the cursor, and picks that row of a single-select
 // one (moving on to the next tab). On "Type something" a digit only moves
@@ -106,7 +110,6 @@ func parseDialog(screen string) dialogView {
 		text[i] = strings.TrimPrefix(strings.TrimLeft(l, " "), "│")
 	}
 	v.text = strings.Join(strings.Fields(strings.Join(text, " ")), " ")
-	v.review = strings.Contains(v.text, "Ready to submit your answers?")
 	for _, l := range lines {
 		if m := dialogNext.FindStringSubmatch(l); m != nil {
 			if m[1] != "" {
@@ -127,6 +130,11 @@ func parseDialog(screen string) dialogView {
 			v.cursor = n
 		}
 	}
+	// The review page: 2.1.289 asks "Ready to submit your answers?" under
+	// the heading, 2.1.330 dropped that line, so go by the heading and the
+	// page's two rows.
+	v.review = strings.Contains(v.text, "Review your answers") &&
+		v.rows[1].label == "Submit answers" && v.rows[2].label == "Cancel"
 	// A todo list's "☐ task" lines look like tabs too; the dialog also has
 	// its cursor, or the review page.
 	v.found = v.cursor != 0 || v.review

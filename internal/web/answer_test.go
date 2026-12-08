@@ -65,7 +65,9 @@ func (d *fakeDialog) screen() string {
 		b.WriteString(" " + tabs[0] + "\n")
 	}
 	if d.tab == len(d.qs) {
-		b.WriteString("Review your answers\nReady to submit your answers?\n❯ 1. Submit answers\n  2. Cancel\n")
+		// 2.1.330's review page (2.1.289 also asked "Ready to submit your
+		// answers?" under the heading).
+		b.WriteString("Review your answers\n\n ● Q\n   → A\n\n❯ 1. Submit answers\n  2. Cancel\n")
 		return b.String()
 	}
 	q := d.qs[d.tab]
@@ -373,6 +375,28 @@ func TestParseDialogWrappedQuestion(t *testing.T) {
 	rec := postAnswer(srv, []string{q}, []questionAnswer{{Options: []int{1}}})
 	if rec.Code != 200 || !d.done || d.picked[0] != 2 {
 		t.Fatalf("code %d, body %s, dialog %+v", rec.Code, rec.Body, d)
+	}
+}
+
+// The review page of Claude Code 2.1.330 (no "Ready to submit your
+// answers?" line) and of 2.1.289 are both read as the review page.
+func TestParseDialogReviewPage(t *testing.T) {
+	raw, err := os.ReadFile("testdata/question/review-2.1.330.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := parseDialog(string(raw)); !v.found || !v.review || v.cursor != 1 {
+		t.Fatalf("2.1.330 review page not read: %+v", v)
+	}
+	old := "←  ☒ Q0  ☒ Q1  ✔ Submit  →\nReview your answers\nReady to submit your answers?\n❯ 1. Submit answers\n  2. Cancel\n"
+	if v := parseDialog(old); !v.review {
+		t.Fatalf("2.1.289 review page not read: %+v", v)
+	}
+	// A question whose own options are "Submit answers" and "Cancel" is not
+	// the review page.
+	q := "←  ☐ Q0  ☐ Q1  ✔ Submit  →\n│ Ship it?\n❯ 1. Submit answers\n  2. Cancel\n  3. Type something.\n"
+	if v := parseDialog(q); v.review || !v.found {
+		t.Fatalf("a question read as the review page: %+v", v)
 	}
 }
 

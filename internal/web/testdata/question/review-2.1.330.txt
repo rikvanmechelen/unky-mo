@@ -1,0 +1,15 @@
+←  ☒ Network  ☒ Scope  ☒ Read level  ☒ Host  ✔ Submit  →
+
+Review your answers
+
+ │ ● How should your phone reach the always-on unky-mo VM in GCP? (unky-mo's hub app talks to machines cross-origin with bearer tokens, so this affects what works.)
+   → IAP / HTTPS load balancer
+ ● How broad should the read-only service account's access be?
+   → Listed projects only
+ │ ● Which read-only level should the service account get? Remember that anything the agent can read, a prompt injection hidden in a log line could try to leak.
+   → Ops + data reads
+ ● Where should the VM and its service account live?
+   → New dedicated project (Recommended)
+
+❯ 1. Submit answers
+  2. Cancel

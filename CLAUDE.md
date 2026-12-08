@@ -51,7 +51,7 @@ Several web features read Claude Code's pane and press keys, so they depend on i
 
 | Driver | File | Probed on |
 |---|---|---|
-| AskUserQuestion answers | `answer.go` | 2.1.330 |
+| AskUserQuestion answers | `answer.go` | 2.1.330 (review page too) |
 | Permission prompts | `permission.go`, `permission_parse.go` | 2.1.289 |
 | Folder trust dialog | `startup.go` | 2.1.330 (numbered rows 2.1.236) |
 | Queued messages, send now, faint prompt suggestions | `inputbox.go`, `handlers_prompt.go` | 2.1.302 (suggestions 2.1.325) |
