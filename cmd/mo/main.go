@@ -70,6 +70,13 @@ func runTUI(cmd *cobra.Command, args []string) error {
 		return launchInTmux(cfg.TmuxSession)
 	}
 
+	// One TUI at a time: a second one would take the hook socket from the
+	// running TUI (and resume, install hooks and write state alongside it).
+	// tui.Run checks again when it binds the socket.
+	if notify.Answering(cfg.SocketPath) {
+		return fmt.Errorf("mo is already running (its hook socket %s answers); switch to window 0 of tmux session %q", cfg.SocketPath, cfg.TmuxSession)
+	}
+
 	// Auto-resume suspended sessions before starting the TUI. Done here
 	// (not inside Init) to avoid racing with refreshSessions/ListWindows.
 	suspendPath := ops.SuspendedStatePath()

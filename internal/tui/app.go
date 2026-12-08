@@ -527,6 +527,26 @@ func isErrorStatus(msg string) bool {
 // (e.g. results of the CLI's pre-TUI installation checks); startupSticky
 // keeps it there until a keypress instead of the usual 4s.
 func Run(projects []project.Project, tmuxSession, socketPath, stateFilePath string, ticketsCfg config.TicketsConfig, agents []config.AgentConfig, workspaceDirs []string, manualProjects []project.Project, startupNotice string, startupSticky bool) error {
+	// Start the notification server first: when another TUI already
+	// answers on the socket, this one must leave before touching tmux (the
+	// respawn hooks below would make whatever session it was started in
+	// respawn mo in its window 0).
+	ns := notify.NewServer(socketPath)
+	if err := ns.Start(); errors.Is(err, notify.ErrAlreadyRunning) {
+		// A second TUI would cut the running one off from its hooks and
+		// write the same state file: refuse instead.
+		return fmt.Errorf("mo is already running (%w); switch to its window 0 in tmux session %q", err, tmuxSession)
+	} else if err != nil {
+		// Not fatal, but not quiet either: without the socket no hook event
+		// arrives, and status falls back to slower signals.
+		ns = nil
+		startupNotice = strings.TrimSpace(fmt.Sprintf("hook socket %s: %v — session status will lag. %s", socketPath, err, startupNotice))
+		startupSticky = true
+	}
+	if ns != nil {
+		defer ns.Stop()
+	}
+
 	var tc *ttmux.Client
 	if ttmux.IsInsideTmux() {
 		// Use the actual current session — the user may be in a session
@@ -543,19 +563,6 @@ func Run(projects []project.Project, tmuxSession, socketPath, stateFilePath stri
 		// and accidental kills. disableHomeRespawn() tears these down before
 		// an intentional quit.
 		installHomeRespawnHooks(tc)
-	}
-
-	// Start notification server
-	ns := notify.NewServer(socketPath)
-	if err := ns.Start(); err != nil {
-		// Not fatal, but not quiet either: without the socket no hook event
-		// arrives, and status falls back to slower signals.
-		ns = nil
-		startupNotice = strings.TrimSpace(fmt.Sprintf("hook socket %s: %v — session status will lag. %s", socketPath, err, startupNotice))
-		startupSticky = true
-	}
-	if ns != nil {
-		defer ns.Stop()
 	}
 
 	m := NewModel(projects, tc, ns, stateFilePath, ticketsCfg, agents, workspaceDirs, manualProjects)

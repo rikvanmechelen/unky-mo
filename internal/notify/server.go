@@ -3,6 +3,7 @@ package notify
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -13,10 +14,15 @@ import (
 	"github.com/rvanmech/unky-mo/internal/config"
 )
 
+// ErrAlreadyRunning: another server (another mo TUI) answers on the socket.
+var ErrAlreadyRunning = errors.New("another mo TUI is already listening on the hook socket")
+
 // Server listens on a Unix domain socket for notifications from Claude Code hooks.
 type Server struct {
 	socketPath string
-	listener   net.Listener
+	mu         sync.Mutex   // guards listener and bound (Heal swaps them)
+	listener   net.Listener // the current one; Heal replaces it
+	bound      os.FileInfo  // the socket file this server created, to tell it from another's
 	msgChan    chan Notification
 	done       chan struct{}
 	wg         sync.WaitGroup
@@ -44,26 +50,93 @@ func (s *Server) Start() error {
 	if err := config.PrivateStateDir(filepath.Dir(s.socketPath)); err != nil {
 		return fmt.Errorf("socket directory: %w", err)
 	}
-	// A stale socket from a previous run is removed; anything else at the
-	// path is left alone and Listen reports it.
+	// A socket someone still answers on belongs to a running TUI: taking
+	// the path would cut that TUI off from every hook (and `mo restart`).
+	if s.answered() {
+		return fmt.Errorf("%w (%s)", ErrAlreadyRunning, s.socketPath)
+	}
+	return s.bind()
+}
+
+// answered reports whether a server accepts connections on the socket path.
+func (s *Server) answered() bool { return Answering(s.socketPath) }
+
+// Answering reports whether a server (a running mo TUI) accepts connections
+// on socketPath, for `mo` to refuse starting a second TUI before it does
+// anything else.
+func Answering(socketPath string) bool {
+	conn, err := net.DialTimeout("unix", socketPath, 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+// bind listens on the socket path, replacing a stale socket file (nobody
+// answers on it; the caller checked) but nothing else: Listen reports any
+// other file there. The new listener becomes the current one, and the one
+// it replaces (Heal) is closed.
+func (s *Server) bind() error {
 	if info, err := os.Lstat(s.socketPath); err == nil && info.Mode()&os.ModeSocket != 0 {
 		os.Remove(s.socketPath)
 	}
-
 	ln, err := net.Listen("unix", s.socketPath)
 	if err != nil {
 		return err
 	}
-	s.listener = ln
-	if err := os.Chmod(s.socketPath, 0o600); err != nil {
+	// Closing a listener would otherwise unlink the path, whatever is
+	// there by then: the socket Heal just bound in its place, or another
+	// server's. Stop removes the file itself, only if it's still this one.
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	info, err := os.Lstat(s.socketPath)
+	if err == nil {
+		err = os.Chmod(s.socketPath, 0o600)
+	}
+	if err != nil {
 		ln.Close()
+		os.Remove(s.socketPath)
 		return err
 	}
-
+	s.mu.Lock()
+	old := s.listener
+	s.listener, s.bound = ln, info
+	s.mu.Unlock()
 	s.wg.Add(1)
-	go s.acceptLoop()
-
+	go s.acceptLoop(ln)
+	if old != nil {
+		old.Close()
+	}
 	return nil
+}
+
+// Heal re-binds the socket when its file is no longer this server's: gone
+// (another mo TUI started and exited, removing it; a cleanup), or a socket
+// nobody answers on (one that was killed). The listener this server still
+// holds then reaches no one, so hooks and `mo restart` would fail while the
+// TUI looks fine. A socket another server answers on is left to it.
+// Reports whether it re-bound. Cheap when nothing changed: one Lstat.
+func (s *Server) Heal() (bool, error) {
+	select {
+	case <-s.done:
+		return false, nil
+	default:
+	}
+	s.mu.Lock()
+	bound := s.bound
+	s.mu.Unlock()
+	if info, err := os.Lstat(s.socketPath); err == nil {
+		if bound != nil && os.SameFile(info, bound) {
+			return false, nil
+		}
+		if info.Mode()&os.ModeSocket == 0 || s.answered() {
+			return false, nil
+		}
+	}
+	if err := s.bind(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // maxConns caps the connections handled at once: hooks connect, write a
@@ -72,15 +145,21 @@ const maxConns = 64
 
 // Stop shuts down the server and cleans up. Safe to call more than once
 // (the TUI stops it explicitly before re-exec'ing on restart, and again via
-// defer if that exec fails).
+// defer if that exec fails). The socket file is removed only if it is still
+// this server's own, never one another server has bound since.
 func (s *Server) Stop() {
 	s.stopOnce.Do(func() {
 		close(s.done)
-		if s.listener != nil {
-			s.listener.Close()
+		s.mu.Lock()
+		ln, bound := s.listener, s.bound
+		s.mu.Unlock()
+		if ln != nil {
+			ln.Close()
 		}
 		s.wg.Wait()
-		os.Remove(s.socketPath)
+		if info, err := os.Lstat(s.socketPath); err == nil && bound != nil && os.SameFile(info, bound) {
+			os.Remove(s.socketPath)
+		}
 	})
 }
 
@@ -89,12 +168,17 @@ func (s *Server) Messages() <-chan Notification {
 	return s.msgChan
 }
 
-func (s *Server) acceptLoop() {
+// acceptLoop serves one listener until it is closed: by Stop, or by Heal
+// replacing it.
+func (s *Server) acceptLoop(ln net.Listener) {
 	defer s.wg.Done()
 
 	for {
-		conn, err := s.listener.Accept()
+		conn, err := ln.Accept()
 		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
 			select {
 			case <-s.done:
 				return

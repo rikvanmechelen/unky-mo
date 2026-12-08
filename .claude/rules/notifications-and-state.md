@@ -19,6 +19,7 @@ Claude hooks → status-hook.sh → Unix socket → status.Manager → Main TUI 
 - Hook events: `UserPromptSubmit`, `Stop`, `PreToolUse`, `PermissionRequest`, `SessionStart`, `SessionEnd`, `Notification` (idle_prompt/permission_prompt)
 - `status.Manager` is the single source of truth for session status (active/idle/permission). The TUI reads from it via `statusMgr.Status(sessionID)`.
 - fsnotify `status.Watcher` monitors JSONL files and triggers `ProcessJSONLChange` for reconciliation when hooks are missed.
+- **The hook socket belongs to one TUI and heals itself.** `mo` refuses to start while a server answers on it (`notify.Answering`/`ErrAlreadyRunning`, before any tmux or settings side effect), and the 5s session tick runs `Server.Heal`, which re-binds when the socket file stopped being its own (deleted, or stale). Never `os.Remove` the socket path without checking it is this server's (`os.SameFile`), and keep `SetUnlinkOnClose(false)` on its listeners: Go's default unlinks the path on `Close`, whatever file is there by then.
 - State file written atomically (temp + rename) on every 5s poll, on status change events, and after user actions that change state.
 
 ## State file schema

@@ -10,7 +10,24 @@ import (
 
 func (m Model) onSessionTick(msg sessionTickMsg) (tea.Model, tea.Cmd) {
 	m.pruneOrphanedTermSessions()
-	return m, tea.Batch(sessionTick(), m.refreshSessions(), m.refreshGitStatuses())
+	return m, tea.Batch(sessionTick(), m.refreshSessions(), m.refreshGitStatuses(), m.healHookSocket())
+}
+
+// healHookSocket re-binds the hook socket if its file stopped being this
+// TUI's (another mo started and exited, taking the file with it): without
+// it no hook arrives and `mo restart` says the TUI isn't running.
+func (m Model) healHookSocket() tea.Cmd {
+	if m.notifServer == nil {
+		return nil
+	}
+	healed, err := m.notifServer.Heal()
+	switch {
+	case err != nil:
+		return func() tea.Msg { return statusMsgEvent(fmt.Sprintf("hook socket: %v — session status will lag", err)) }
+	case healed:
+		return func() tea.Msg { return statusMsgEvent("Hook socket was gone — listening again") }
+	}
+	return nil
 }
 
 func (m Model) onSuspendComplete(msg suspendCompleteMsg) (tea.Model, tea.Cmd) {

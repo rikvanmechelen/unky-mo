@@ -402,3 +402,140 @@ func TestSendHookEnvelope(t *testing.T) {
 		}
 	}
 }
+
+// socketDir is a short directory under /tmp for a socket (see startServer).
+func socketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "mo-notify-test-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+// delivers sends a Stop hook through path and reports whether srv got it.
+func delivers(t *testing.T, srv *Server, path string) bool {
+	t.Helper()
+	if err := Send(path, strings.NewReader(`{"type":"session_stop","session_id":"s"}`)); err != nil {
+		return false
+	}
+	select {
+	case n := <-srv.Messages():
+		return n.SessionID == "s"
+	case <-time.After(2 * time.Second):
+		return false
+	}
+}
+
+// A second server refuses a socket the first still answers on, and leaves
+// it alone: the first keeps receiving hooks.
+func TestServerStartRefusesLiveSocket(t *testing.T) {
+	first, path := startServer(t)
+	second := NewServer(path)
+	if err := second.Start(); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("second Start: want ErrAlreadyRunning, got %v", err)
+	}
+	if !Answering(path) || !delivers(t, first, path) {
+		t.Error("the first server lost its socket")
+	}
+}
+
+// The socket file deleted from under a running server (another mo started
+// and exited): Heal binds it again and hooks arrive; with the file intact,
+// Heal does nothing.
+func TestServerHealRebindsDeletedSocket(t *testing.T) {
+	srv, path := startServer(t)
+	if healed, err := srv.Heal(); healed || err != nil {
+		t.Fatalf("Heal with the socket intact: %v, %v", healed, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if Answering(path) {
+		t.Fatal("socket still answers after its file was removed")
+	}
+	if healed, err := srv.Heal(); !healed || err != nil {
+		t.Fatalf("Heal: %v, %v", healed, err)
+	}
+	if !delivers(t, srv, path) {
+		t.Error("no hook delivered after Heal")
+	}
+	if info, _ := os.Stat(path); info == nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("healed socket: %v", info)
+	}
+	// Healed twice in a row: the replaced listeners' accept loops have
+	// ended, or Stop (t.Cleanup) would wait forever.
+	os.Remove(path)
+	if healed, _ := srv.Heal(); !healed || !delivers(t, srv, path) {
+		t.Error("second Heal didn't deliver")
+	}
+}
+
+// A socket another server answers on is left to it, Stop never removes
+// a socket that isn't its own, and once the other one is gone Heal takes
+// the path back.
+func TestServerHealAndStopLeaveAnothersSocket(t *testing.T) {
+	first, path := startServer(t)
+	os.Remove(path)
+	second := NewServer(path)
+	if err := second.Start(); err != nil {
+		t.Fatalf("second Start on the freed path: %v", err)
+	}
+	if healed, _ := first.Heal(); healed {
+		t.Fatal("Heal took a socket another server answers on")
+	}
+	if !delivers(t, second, path) {
+		t.Fatal("the second server lost its socket")
+	}
+	second.Stop()
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("second Stop left its own socket: %v", err)
+	}
+	if healed, err := first.Heal(); !healed || err != nil || !delivers(t, first, path) {
+		t.Fatalf("Heal after the other left: %v, %v", healed, err)
+	}
+
+	// The other way round: a server that stops while another holds the path.
+	os.Remove(path)
+	third := NewServer(path)
+	if err := third.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer third.Stop()
+	first.Stop()
+	if !Answering(path) || !delivers(t, third, path) {
+		t.Error("Stop removed another server's socket")
+	}
+}
+
+// A dead server's socket (killed, so nobody answers) is replaced by Heal.
+func TestServerHealReplacesStaleSocket(t *testing.T) {
+	srv, path := startServer(t)
+	os.Remove(path)
+	stale, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.(*net.UnixListener).SetUnlinkOnClose(false)
+	stale.Close()
+	if healed, err := srv.Heal(); !healed || err != nil || !delivers(t, srv, path) {
+		t.Fatalf("Heal over a stale socket: %v, %v", healed, err)
+	}
+}
+
+// Heal does nothing once the server has stopped.
+func TestServerHealAfterStop(t *testing.T) {
+	path := filepath.Join(socketDir(t), "n.sock")
+	srv := NewServer(path)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	srv.Stop()
+	if healed, err := srv.Heal(); healed || err != nil {
+		t.Errorf("Heal after Stop: %v, %v", healed, err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Errorf("Heal after Stop bound the socket again: %v", err)
+	}
+}
