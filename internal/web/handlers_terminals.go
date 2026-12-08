@@ -137,11 +137,25 @@ func (s *Server) handleNewTerminal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTerminalOutput(w http.ResponseWriter, r *http.Request) {
-	pane, ok := s.ownedTerminal(w, r)
+	t, ok := s.ownedTerminalInfo(w, r)
 	if !ok {
 		return
 	}
-	s.writeScreen(w, pane)
+	sc, err := s.deps.Terminals.Capture(t.ID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	view := newScreenView(sc)
+	// The TUI's pane also says which window is in front: picking a session
+	// in the TUI selects that window, which the browser can't see in
+	// window 0's pane, so it follows the switch to the window's chat.
+	if t.TUI {
+		if win, err := s.deps.Terminals.TUIWindow(); err == nil {
+			view.TUI = &win
+		}
+	}
+	writeJSON(w, view)
 }
 
 // screenView is a terminal's capture as the browser sees it: Text carries
@@ -152,6 +166,8 @@ type screenView struct {
 	CursorCol     int    `json:"cursorCol"`
 	CursorVisible bool   `json:"cursorVisible"`
 	Cols          int    `json:"cols"` // the pane's width, for lines that wrapped
+	// TUI: for the main TUI's pane, the window in front of mo's session.
+	TUI *ops.TUIWindow `json:"tui,omitempty"`
 }
 
 func (s *Server) writeScreen(w http.ResponseWriter, pane string) {
@@ -160,7 +176,11 @@ func (s *Server) writeScreen(w http.ResponseWriter, pane string) {
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
-	writeJSON(w, screenView{Text: sc.Text, CursorLine: sc.CursorLine, CursorCol: sc.CursorCol, CursorVisible: sc.CursorVisible, Cols: sc.Cols})
+	writeJSON(w, newScreenView(sc))
+}
+
+func newScreenView(sc tmux.Screen) screenView {
+	return screenView{Text: sc.Text, CursorLine: sc.CursorLine, CursorCol: sc.CursorCol, CursorVisible: sc.CursorVisible, Cols: sc.Cols}
 }
 
 // liveKeyNames are the tmux key names a live terminal may send: what a
@@ -376,4 +396,27 @@ func (s *Server) handleStartTUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]string{})
+}
+
+// handleFrontTUI puts the TUI's window back in front of mo's session once
+// the browser followed a switch to a session's chat, so the next switch
+// shows up again. Only while no terminal is attached: an attached
+// terminal moved with the switch, as it does for someone at that terminal.
+func (s *Server) handleFrontTUI(w http.ResponseWriter, r *http.Request) {
+	s.launchMu.Lock()
+	defer s.launchMu.Unlock()
+	win, err := s.deps.Terminals.TUIWindow()
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	if win.Attached || !win.Away {
+		writeJSON(w, map[string]bool{"fronted": false})
+		return
+	}
+	if err := s.deps.Terminals.FrontTUI(); err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, map[string]bool{"fronted": true})
 }

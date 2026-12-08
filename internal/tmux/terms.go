@@ -257,3 +257,32 @@ func (c *Client) StartTUIWindow(session, argv string) error {
 	}
 	return nil
 }
+
+// ActiveWindow names the window in front of session: its id, its index,
+// and whether a client is attached to the session. Like TUIPane, the
+// answer must name the session: display-message falls back to the current
+// pane when its target doesn't resolve.
+func (c *Client) ActiveWindow(session string) (string, int, bool, error) {
+	out, err := c.tmuxCmd("display-message", "-p", "-t", SessionTarget(session), "#{session_name}\t#{window_id}\t#{window_index}\t#{session_attached}").CombinedOutput()
+	if err != nil {
+		return "", 0, false, fmt.Errorf("display-message: %s", strings.TrimSpace(string(out)))
+	}
+	f := strings.Split(strings.TrimRight(string(out), "\n"), "\t")
+	if len(f) != 4 || f[0] != session || !strings.HasPrefix(f[1], "@") {
+		return "", 0, false, fmt.Errorf("no session %s", session)
+	}
+	index, err := strconv.Atoi(f[2])
+	if err != nil {
+		return "", 0, false, fmt.Errorf("window index %q", f[2])
+	}
+	n, _ := strconv.Atoi(f[3])
+	return f[1], index, n > 0, nil
+}
+
+// SelectWindowIndex brings window index of session to the front.
+func (c *Client) SelectWindowIndex(session string, index int) error {
+	if out, err := c.tmuxCmd("select-window", "-t", "="+session+":"+strconv.Itoa(index)).CombinedOutput(); err != nil {
+		return fmt.Errorf("select-window: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}

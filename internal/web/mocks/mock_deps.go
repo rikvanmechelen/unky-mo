@@ -1093,6 +1093,20 @@ func (mr *MockTerminalsMockRecorder) Close(paneID any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Close", reflect.TypeOf((*MockTerminals)(nil).Close), paneID)
 }
 
+// FrontTUI mocks base method.
+func (m *MockTerminals) FrontTUI() error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FrontTUI")
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// FrontTUI indicates an expected call of FrontTUI.
+func (mr *MockTerminalsMockRecorder) FrontTUI() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FrontTUI", reflect.TypeOf((*MockTerminals)(nil).FrontTUI))
+}
+
 // Interrupt mocks base method.
 func (m *MockTerminals) Interrupt(paneID string) error {
 	m.ctrl.T.Helper()
@@ -1235,6 +1249,21 @@ func (m *MockTerminals) StartTUI() error {
 func (mr *MockTerminalsMockRecorder) StartTUI() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartTUI", reflect.TypeOf((*MockTerminals)(nil).StartTUI))
+}
+
+// TUIWindow mocks base method.
+func (m *MockTerminals) TUIWindow() (ops.TUIWindow, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TUIWindow")
+	ret0, _ := ret[0].(ops.TUIWindow)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TUIWindow indicates an expected call of TUIWindow.
+func (mr *MockTerminalsMockRecorder) TUIWindow() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TUIWindow", reflect.TypeOf((*MockTerminals)(nil).TUIWindow))
 }
 
 // MockShells is a mock of Shells interface.

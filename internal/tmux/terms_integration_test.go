@@ -266,3 +266,33 @@ func TestIntegrationTUIPaneAndStart(t *testing.T) {
 		t.Fatal("TUIPane matched a session by prefix")
 	}
 }
+
+// ActiveWindow names the window in front of a session (never another
+// session's: "=" matches exactly), and SelectWindowIndex brings window 0
+// back in front.
+func TestIntegrationActiveWindowAndSelect(t *testing.T) {
+	c := newTestClient(t)
+	id0, index, attached, err := c.ActiveWindow("test")
+	if err != nil || !strings.HasPrefix(id0, "@") || index != 0 || attached {
+		t.Fatalf("ActiveWindow: %q %d %v %v", id0, index, attached, err)
+	}
+	if _, err := c.NewWindowInSession("test", "/tmp"); err != nil {
+		t.Fatalf("NewWindowInSession: %v", err)
+	}
+	if err := c.runTmux("select-window", "-t", "=test:1"); err != nil {
+		t.Fatalf("select-window: %v", err)
+	}
+	id1, index, _, err := c.ActiveWindow("test")
+	if err != nil || id1 == id0 || index != 1 {
+		t.Fatalf("after selecting window 1: %q %d %v", id1, index, err)
+	}
+	if err := c.SelectWindowIndex("test", 0); err != nil {
+		t.Fatalf("SelectWindowIndex: %v", err)
+	}
+	if id, index, _, err := c.ActiveWindow("test"); err != nil || id != id0 || index != 0 {
+		t.Fatalf("after SelectWindowIndex: %q %d %v", id, index, err)
+	}
+	if _, _, _, err := c.ActiveWindow("tes"); err == nil {
+		t.Fatal("ActiveWindow matched a session by prefix")
+	}
+}

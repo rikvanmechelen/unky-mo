@@ -99,3 +99,12 @@ func EnsureTermSession(t TermSessionTmux, name, cwd string) (string, error) {
 	_ = t.BindKey("popup-keys", "MouseDrag1Pane", "copy-mode", "-M")
 	return ghost, nil
 }
+
+// TUIWindow is the window in front in mo's tmux session: Active is its
+// id, Away is true when that isn't window 0 (the TUI switched to a
+// session's window), Attached when a terminal shows the session.
+type TUIWindow struct {
+	Active   string `json:"active"`
+	Away     bool   `json:"away"`
+	Attached bool   `json:"attached"`
+}

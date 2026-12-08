@@ -446,3 +446,81 @@ func TestStartTUI(t *testing.T) {
 		t.Errorf("GET: want a refusal, got %d", rec.Code)
 	}
 }
+
+// The TUI pane's output says which window of mo's session is in front, so
+// the browser can follow a switch the TUI made (it opens that window's
+// chat). See docs/reference.md "The mo TUI from the browser".
+func TestTUIOutputReportsActiveWindow(t *testing.T) {
+	srv, terms := tuiFixture(t, false)
+	terms.EXPECT().Capture("%1").Return(tmux.Screen{Text: "mo"}, nil)
+	terms.EXPECT().TUIWindow().Return(ops.TUIWindow{Active: "@5", Away: true}, nil)
+	rec := do(t, srv, http.MethodGet, "/api/home/terminals/1/output", "")
+	var got struct {
+		Text string `json:"text"`
+		TUI  *struct {
+			Active   string `json:"active"`
+			Away     bool   `json:"away"`
+			Attached bool   `json:"attached"`
+		} `json:"tui"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.TUI == nil || got.TUI.Active != "@5" || !got.TUI.Away || got.TUI.Attached {
+		t.Errorf("tui = %+v (%s)", got.TUI, rec.Body)
+	}
+}
+
+// A shell's output says nothing about mo's windows (no TUIWindow call).
+func TestShellOutputHasNoTUIWindow(t *testing.T) {
+	srv, terms := tuiFixture(t, false)
+	terms.EXPECT().Capture("%30").Return(tmux.Screen{Text: "$"}, nil)
+	rec := do(t, srv, http.MethodGet, "/api/home/terminals/30/output", "")
+	if strings.Contains(rec.Body.String(), `"tui"`) {
+		t.Errorf("shell output names a TUI window: %s", rec.Body)
+	}
+}
+
+// The output still comes when mo's window can't be read.
+func TestTUIOutputWithoutWindow(t *testing.T) {
+	srv, terms := tuiFixture(t, false)
+	terms.EXPECT().Capture("%1").Return(tmux.Screen{Text: "mo"}, nil)
+	terms.EXPECT().TUIWindow().Return(ops.TUIWindow{}, errors.New("no session"))
+	rec := do(t, srv, http.MethodGet, "/api/home/terminals/1/output", "")
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"tui"`) {
+		t.Errorf("got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// POST /api/home/tui/front puts the TUI's window back in front after the
+// browser followed a switch, but only while no terminal is attached: an
+// attached terminal moved with the switch, like a terminal user's would.
+func TestFrontTUI(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		win   ops.TUIWindow
+		front bool
+		want  string
+	}{
+		{"detached, away", ops.TUIWindow{Active: "@5", Away: true}, true, `{"fronted":true}`},
+		{"detached, in front", ops.TUIWindow{Active: "@0"}, false, `{"fronted":false}`},
+		{"attached, away", ops.TUIWindow{Active: "@5", Away: true, Attached: true}, false, `{"fronted":false}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv, terms := termFixture(t)
+			terms.EXPECT().TUIWindow().Return(c.win, nil)
+			if c.front {
+				terms.EXPECT().FrontTUI().Return(nil)
+			}
+			rec := do(t, srv, http.MethodPost, "/api/home/tui/front", "")
+			if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != c.want {
+				t.Errorf("got %d %s, want %s", rec.Code, rec.Body, c.want)
+			}
+		})
+	}
+	srv, terms := termFixture(t)
+	terms.EXPECT().TUIWindow().Return(ops.TUIWindow{}, errors.New("no session"))
+	if rec := do(t, srv, http.MethodPost, "/api/home/tui/front", ""); rec.Code != http.StatusBadGateway {
+		t.Errorf("no session: got %d", rec.Code)
+	}
+}
