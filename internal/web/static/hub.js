@@ -87,17 +87,18 @@
       dot.setAttribute("aria-hidden", "true");
       const text = el("div", "machine__text");
       text.append(nameRow(id));
-      const signinAt = !up && m.candidates.map((c) => c.url).find((u) => signins.has(u));
+      const signinAt = !up && signinURL(id);
       const state = up ? best : probing.has(id) ? "looking…" : signinAt ? `needs a sign-in at ${signinAt}` : found[id] === null ? `not answering (${m.candidates.length} address${m.candidates.length === 1 ? "" : "es"} tried)` : best;
       text.append(el("div", "machine__addr", state));
       text.append(rowActions(id));
-      const open = el("button", up ? "btn" : "btn btn--quiet", up ? "Open" : signinAt ? "Sign in" : "Try");
+      const open = el("button", up || signinAt ? "btn" : "btn btn--quiet", up || signinAt ? "Open" : "Try");
       open.type = "button";
       open.disabled = !best;
       if (signinAt) {
         // Its sign-in can't happen in this app's frame (a third-party
-        // cookie): open the machine in its own tab.
-        open.addEventListener("click", () => openTab(signinAt + target));
+        // cookie): open the machine here, leaving the app's own address
+        // (the row also offers a tab).
+        open.addEventListener("click", () => location.assign(signinAt + target));
         li.append(dot, text, open);
         list.append(li);
         continue;
@@ -108,6 +109,25 @@
       li.append(dot, text, open);
       list.append(li);
     }
+  }
+
+  // signinURL: the address of machine id that asked for a sign-in, if any.
+  function signinURL(id) {
+    return hub.machines[id].candidates.map((c) => c.url).find((u) => signins.has(u)) || null;
+  }
+
+  // search finds machine id for the list (and the start decision): its
+  // dot shows "looking" meanwhile, and found[id] holds the answer.
+  async function search(id) {
+    probing.add(id);
+    render();
+    const url = await findMachine(id, hub.machines[id], env, signins);
+    probing.delete(id);
+    found[id] = url;
+    if (url) hub = learnMachine(hub, { machine: id }, url, Date.now());
+    save();
+    render();
+    return url;
   }
 
   // nameRow: the name this device uses, and the machine's badge.
@@ -125,7 +145,24 @@
     const rename = el("button", "machine__link", "Rename");
     rename.type = "button";
     rename.addEventListener("click", () => startRename(id, rename.closest(".machine")));
-    row.append(rename);
+    const on = hub.start === id;
+    const start = el("button", "machine__link" + (on ? " is-on" : ""), on ? "Opens on start" : "Open on start");
+    start.type = "button";
+    start.setAttribute("aria-pressed", String(on));
+    start.title = on ? "The app opens this machine when it answers. Click to stop." : "Open this machine when the app starts, whenever it answers";
+    start.addEventListener("click", () => {
+      hub = setStart(hub, on ? null : id);
+      save();
+      render();
+    });
+    row.append(rename, start);
+    const signinAt = signinURL(id);
+    if (signinAt) {
+      const tab = el("button", "machine__link", "Open in a tab");
+      tab.type = "button";
+      tab.addEventListener("click", () => openTab(signinAt + target));
+      row.append(tab);
+    }
     return row;
   }
 
@@ -341,7 +378,10 @@
     save();
     frame = el("iframe", "hub-frame");
     frame.title = name;
-    frame.allow = "clipboard-read; clipboard-write; fullscreen";
+    // local-network-access: an app installed from a public address (the
+    // GCP machine behind IAP) framing a machine on the LAN (Chrome's Local
+    // Network Access asks once; docs/plans/machine-switch.md).
+    frame.allow = "clipboard-read; clipboard-write; fullscreen; local-network-access";
     frame.src = base + path;
     document.body.append(frame);
     document.body.classList.add("is-embedded");
@@ -441,13 +481,14 @@
           const d = forwardDecision({ own: null, stay, found, hub, origin: location.origin });
           if (!decided && d.kind === "go") {
             decided = true;
-            openMachine(hub.last, d.url);
+            openMachine(d.id, d.url);
           } else if (!decided && d.kind === "own") {
             // This address answered after all, only too slowly the first
             // time: continue as if it had (login form, page, retry guard).
             decided = true;
             ownUp = true;
-            hereAnswers({ machine: hub.last, name: nameOf(hub.last) });
+            const here = Object.keys(found).find((k) => found[k] === location.origin) || hub.last;
+            hereAnswers({ machine: here, name: nameOf(here) });
           }
           if (--left === 0) resolve();
         });
@@ -741,7 +782,12 @@
 
   async function main() {
     render();
-    const own = await probe(location.origin, env);
+    // The start machine is looked for alongside this address, so choosing
+    // one costs at most its search, not this probe plus its search.
+    const startId = !stay && !wanted && hub.start && hub.machines[hub.start] ? hub.start : null;
+    const ownP = probe(location.origin, env);
+    const startP = startId && !hub.machines[startId].candidates.some((c) => c.url === location.origin) ? search(startId) : null;
+    const own = await ownP;
     if (own === SIGNIN) return signinHere();
     if (!own) return findAll();
 
@@ -763,7 +809,21 @@
       setStatus(`${nameOf(wanted.id)} doesn't answer on this network.`);
       return;
     }
+    if (startP && startId !== own.machine) {
+      await startP;
+      const d = forwardDecision({ own, stay, found, hub, origin: location.origin });
+      if (d.kind === "go") return openMachine(d.id, d.url);
+      const at = signinURL(startId);
+      if (at) note(`${nameOf(startId)} opens on start, but asks for a sign-in here.`, { label: "Open", run: () => location.assign(at + target) });
+    }
+    if (stay) searchOthers(own.machine);
     return hereAnswers(own);
+  }
+
+  // searchOthers looks for every other machine, so the list shows which
+  // ones answer here before one is picked. Nothing opens by itself.
+  function searchOthers(ownId) {
+    for (const id of Object.keys(hub.machines)) if (id !== ownId && !(id in found)) search(id);
   }
 
   // hereAnswers carries on at this address once it answered: the login

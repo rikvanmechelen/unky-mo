@@ -5,7 +5,7 @@
 // CORE_RELEASE is the launcher's release. Raise it whenever a core file
 // changes (the Go test TestCoreReleaseTable says so): installed apps only
 // take a core with a higher release.
-const CORE_RELEASE = 6;
+const CORE_RELEASE = 7;
 
 // HUB_PROTOCOL is the hub API and message version this launcher speaks
 // (HubProtocol in Go). Machines one version away still work.
@@ -43,11 +43,14 @@ function loadHub(storage) {
   try {
     const raw = storage.getItem(HUB_KEY);
     const hub = raw ? JSON.parse(raw) : null;
-    if (hub && typeof hub.machines === "object" && hub.machines) return { machines: hub.machines, last: hub.last || null };
+    if (hub && typeof hub.machines === "object" && hub.machines) {
+      const start = isMachineID(hub.start) && hub.machines[hub.start] ? hub.start : null;
+      return { machines: hub.machines, last: hub.last || null, start };
+    }
   } catch {
     // unreadable: start over
   }
-  return { machines: {}, last: null };
+  return { machines: {}, last: null, start: null };
 }
 
 function saveHub(storage, hub) {
@@ -267,20 +270,38 @@ function targetPath(loc) {
   return loc.pathname + loc.search + loc.hash;
 }
 
+// setStart chooses the machine the app opens on start (null: this
+// address, as before). Only a known machine.
+function setStart(hub, id) {
+  if (id !== null && !hub.machines[id]) return hub;
+  return { ...hub, start: id };
+}
+
 // forwardDecision says what the launcher does once it knows what answers:
-// "own" (this address works: open the page here), "go" (the last machine
-// answers elsewhere) or "stay" (show the list). origin is this page's own
-// address: when the search finds the last machine there, this address only
-// answered late, and it's "own" too. Going there would load this same
-// launcher again (the login redirect, or the worker's fallback for a slow
-// page), whose first probe can time out the same way: a loop that never
-// shows the login form or the page.
+// "own" (open the page at this address), "go" (to the machine id at url),
+// "wait" (the start machine's search hasn't finished) or "stay" (show the
+// list). The start machine (setStart) comes first, whether or not this
+// address answers; then this address; then the last machine used. origin
+// is this page's own address: a machine found there is "own" too, since
+// going there would load this same launcher again (the login redirect, or
+// the worker's fallback for a slow page), whose first probe can time out
+// the same way: a loop that never shows the login form or the page.
 function forwardDecision({ own, stay, found, hub, origin }) {
   if (stay) return { kind: "stay" };
+  found = found || {};
+  const at = (id) => {
+    const url = found[id];
+    if (!url) return null;
+    return origin && url === origin ? { kind: "own", late: !own } : { kind: "go", url, id };
+  };
+  const start = hub.start;
+  if (start && !(own && own.machine === start)) {
+    if (!(start in found)) return { kind: "wait" };
+    const d = at(start);
+    if (d) return d.late === false ? { kind: "own" } : d;
+  }
   if (own) return { kind: "own" };
-  const url = hub.last && found && found[hub.last];
-  if (url && origin && url === origin) return { kind: "own", late: true };
-  return url ? { kind: "go", url } : { kind: "stay" };
+  return (hub.last && at(hub.last)) || { kind: "stay" };
 }
 
 // loginState reads the answer to GET /api/hub/whoami: "in" (logged in),
@@ -442,7 +463,7 @@ function requestedMachine(params, hub) {
 
 if (typeof module === "object" && module.exports) {
   module.exports = {
-    CORE_RELEASE, loginState, renameMachine, displayName, hubBadge, HUB_BADGE_COLORS, normalizeAddress, loadHub, saveHub, learnMachine, mergeAddrs, addManual, markFailed,
+    CORE_RELEASE, loginState, setStart, renameMachine, displayName, hubBadge, HUB_BADGE_COLORS, normalizeAddress, loadHub, saveHub, learnMachine, mergeAddrs, addManual, markFailed,
     orderCandidates, probe, SIGNIN, autoSignin, findMachine, targetPath, forwardDecision, isMachineID, safeNext, hubDeviceLabel,
     loadTokens, saveToken, dropToken, frameMessage, shouldEmbed,
     coreUpdate, baseWarning, protocolCheck, HUB_PROTOCOL, pushScope, requestedMachine, keyBytes, sameKeyBytes,

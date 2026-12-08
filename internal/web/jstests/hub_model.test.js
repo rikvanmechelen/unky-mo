@@ -37,9 +37,9 @@ test("normalizeAddress", () => {
 
 test("a hub round-trips through storage, and garbage loads as empty", () => {
   const s = memStorage();
-  assert.deepEqual(loadHub(s), { machines: {}, last: null });
+  assert.deepEqual(loadHub(s), { machines: {}, last: null, start: null });
   s.setItem("mo.hub", "{not json");
-  assert.deepEqual(loadHub(s), { machines: {}, last: null });
+  assert.deepEqual(loadHub(s), { machines: {}, last: null, start: null });
   const hub = learnMachine(loadHub(s), { machine: ID, name: "buttercup" }, "https://10.0.0.2:7890", 1000);
   saveHub(s, hub);
   assert.deepEqual(loadHub(s), hub);
@@ -206,13 +206,13 @@ test("forwardDecision", () => {
   assert.deepEqual(forwardDecision({ own: { machine: ID }, stay: false, found: null, hub }), { kind: "own" });
   assert.deepEqual(forwardDecision({ own: { machine: ID }, stay: true, found: null, hub }), { kind: "stay" });
   // Own origin down: the last machine found elsewhere.
-  assert.deepEqual(forwardDecision({ own: null, stay: false, found: { [ID]: "https://b:1" }, hub }), { kind: "go", url: "https://b:1" });
+  assert.deepEqual(forwardDecision({ own: null, stay: false, found: { [ID]: "https://b:1" }, hub }), { kind: "go", url: "https://b:1", id: ID });
   assert.deepEqual(forwardDecision({ own: null, stay: true, found: { [ID]: "https://b:1" }, hub }), { kind: "stay" });
   assert.deepEqual(forwardDecision({ own: null, stay: false, found: {}, hub }), { kind: "stay" });
   // Own origin's first probe timed out but the search found the machine
   // there: carry on here rather than navigate to the same launcher again.
   assert.deepEqual(forwardDecision({ own: null, stay: false, found: { [ID]: "https://a:1" }, hub, origin: "https://a:1" }), { kind: "own", late: true });
-  assert.deepEqual(forwardDecision({ own: null, stay: false, found: { [ID]: "https://b:1" }, hub, origin: "https://a:1" }), { kind: "go", url: "https://b:1" });
+  assert.deepEqual(forwardDecision({ own: null, stay: false, found: { [ID]: "https://b:1" }, hub, origin: "https://a:1" }), { kind: "go", url: "https://b:1", id: ID });
   assert.deepEqual(forwardDecision({ own: null, stay: true, found: { [ID]: "https://a:1" }, hub, origin: "https://a:1" }), { kind: "stay" });
 });
 
@@ -390,4 +390,56 @@ test("addManual takes the badge too", () => {
   const { addManual } = require("../static/hub-model.js");
   const hub = addManual({ machines: {}, last: null }, { app: "unky-mo", machine: ID, name: "g", badge: { text: "read-only", color: "blue" } }, "https://g:1", 1);
   assert.deepEqual(hubBadge(hub.machines[ID]), { text: "read-only", color: "blue" });
+});
+
+// ── Open on start (docs/plans/machine-switch.md) ─────────────────────
+const { setStart } = require("../static/hub-model.js");
+
+function twoMachines() {
+  let hub = learnMachine({ machines: {}, last: null }, { machine: ID, name: "laptop" }, "https://a:1", 1);
+  return learnMachine(hub, { machine: OTHER, name: "gcp" }, "https://g:1", 2);
+}
+
+test("setStart picks a known machine, null clears it, and loadHub keeps it", () => {
+  const s = memStorage();
+  let hub = setStart(twoMachines(), OTHER);
+  assert.equal(hub.start, OTHER);
+  saveHub(s, hub);
+  assert.equal(loadHub(s).start, OTHER);
+  assert.equal(setStart(hub, null).start, null);
+  assert.deepEqual(setStart(hub, "fedcba98"), hub, "an unknown machine is ignored");
+  s.setItem("mo.hub", JSON.stringify({ machines: {}, last: null, start: OTHER }));
+  assert.equal(loadHub(s).start, null, "a start machine that isn't stored is dropped");
+  s.setItem("mo.hub", JSON.stringify({ machines: {}, last: null }));
+  assert.equal(loadHub(s).start, null);
+});
+
+test("forwardDecision opens the start machine over this address", () => {
+  const hub = setStart(twoMachines(), OTHER);
+  const own = { machine: ID };
+  // This address answers, but the start machine answers too: go there.
+  assert.deepEqual(forwardDecision({ own, stay: false, found: { [OTHER]: "https://g:1" }, hub, origin: "https://a:1" }), { kind: "go", url: "https://g:1", id: OTHER });
+  // Not yet known whether it answers: wait for it.
+  assert.deepEqual(forwardDecision({ own, stay: false, found: {}, hub, origin: "https://a:1" }), { kind: "wait" });
+  // It doesn't answer (or needs a sign-in): this address, as before.
+  assert.deepEqual(forwardDecision({ own, stay: false, found: { [OTHER]: null }, hub, origin: "https://a:1" }), { kind: "own" });
+  // stay always wins.
+  assert.deepEqual(forwardDecision({ own, stay: true, found: { [OTHER]: "https://g:1" }, hub, origin: "https://a:1" }), { kind: "stay" });
+});
+
+test("forwardDecision with the start machine being this address", () => {
+  const hub = setStart(twoMachines(), ID);
+  assert.deepEqual(forwardDecision({ own: { machine: ID }, stay: false, found: {}, hub, origin: "https://a:1" }), { kind: "own" });
+  // Found at this very address after a slow first probe: own, late.
+  assert.deepEqual(forwardDecision({ own: null, stay: false, found: { [ID]: "https://a:1" }, hub, origin: "https://a:1" }), { kind: "own", late: true });
+});
+
+test("forwardDecision without this address: start before last", () => {
+  let hub = setStart(twoMachines(), ID); // last is OTHER
+  assert.equal(hub.last, OTHER);
+  assert.deepEqual(forwardDecision({ own: null, stay: false, found: { [OTHER]: "https://g:1" }, hub, origin: "https://x:1" }), { kind: "wait" });
+  assert.deepEqual(forwardDecision({ own: null, stay: false, found: { [OTHER]: "https://g:1", [ID]: "https://a:1" }, hub, origin: "https://x:1" }), { kind: "go", url: "https://a:1", id: ID });
+  assert.deepEqual(forwardDecision({ own: null, stay: false, found: { [OTHER]: "https://g:1", [ID]: null }, hub, origin: "https://x:1" }), { kind: "go", url: "https://g:1", id: OTHER });
+  hub = setStart(hub, null);
+  assert.deepEqual(forwardDecision({ own: null, stay: false, found: { [OTHER]: "https://g:1" }, hub, origin: "https://x:1" }), { kind: "go", url: "https://g:1", id: OTHER });
 });
