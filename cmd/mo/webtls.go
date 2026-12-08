@@ -161,7 +161,7 @@ func ensureForStartupAddr(cfg *config.Config) (*web.TLSResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	addr, _ := webStartupAddr(cfg.Web.ListenAddr(), creds != nil)
+	addr, _ := webStartupAddr(cfg.Web.ListenAddr(), creds != nil || cfg.Web.IAPAudience != "")
 	_, res, err := loadWebTLS(cfg.Web, addr)
 	if err != nil {
 		return nil, err

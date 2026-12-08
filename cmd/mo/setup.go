@@ -70,7 +70,7 @@ func startupChecks(cfg *config.Config) (notices []string, warning string) {
 			notices = append(notices, "web failed: "+err.Error())
 			return notices, ""
 		}
-		addr, lanBlocked := webStartupAddr(cfg.Web.ListenAddr(), creds != nil)
+		addr, lanBlocked := webStartupAddr(cfg.Web.ListenAddr(), creds != nil || cfg.Web.IAPAudience != "")
 		scheme := "http"
 		if !cfg.Web.DisableTLS {
 			scheme = "https"
@@ -97,10 +97,11 @@ func startupChecks(cfg *config.Config) (notices []string, warning string) {
 }
 
 // webStartupAddr narrows a non-loopback addr to 127.0.0.1 on the same port
-// when no login is configured — `mo web` refuses to expose the prompt box
-// (which drives live agents) unauthenticated.
-func webStartupAddr(addr string, haveCreds bool) (string, bool) {
-	if haveCreds || web.IsLoopbackAddr(addr) {
+// when no login is configured (mo's own, or [web] iap_audience: every
+// request then needs IAP's signed header) — `mo web` refuses to expose the
+// prompt box (which drives live agents) unauthenticated.
+func webStartupAddr(addr string, haveLogin bool) (string, bool) {
+	if haveLogin || web.IsLoopbackAddr(addr) {
 		return addr, false
 	}
 	_, port, err := net.SplitHostPort(addr)

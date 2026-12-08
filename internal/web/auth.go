@@ -24,6 +24,25 @@ func requestDevice(r *http.Request) (Device, bool) {
 	return d, ok
 }
 
+// withDevice is r's context with the device its cookie or Bearer token
+// names, if any (without touching lastUsed's cookie refresh).
+func withDevice(r *http.Request, devices *DeviceStore) context.Context {
+	if devices == nil {
+		return r.Context()
+	}
+	if c, err := r.Cookie(deviceCookie); err == nil && c.Value != "" {
+		if d, _, ok := devices.lookup(c.Value); ok {
+			return context.WithValue(r.Context(), deviceKey{}, d)
+		}
+	}
+	if v, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && v != "" {
+		if d, _, ok := devices.lookup(v); ok {
+			return context.WithValue(r.Context(), deviceKey{}, d)
+		}
+	}
+	return r.Context()
+}
+
 // RequireLogin wraps h so every request must be logged in: with a paired
 // device's token (the mo_device cookie, or Authorization: Bearer), or with
 // basic auth matching creds. PBKDF2 is deliberately slow and the dashboard
@@ -48,6 +67,13 @@ func RequireLogin(h http.Handler, creds *Credentials, devices *DeviceStore) http
 	slots := make(chan struct{}, basicVerifySlots)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if iapLoggedIn(r.Context()) {
+			// IAPVerifier.Wrap checked IAP's signed header (iap_login): the
+			// browser signed in there. A device cookie or token it also
+			// sends still names its device (whoami, logout).
+			h.ServeHTTP(w, r.WithContext(withDevice(r, devices)))
+			return
+		}
 		if isPublicPath(r) || (r.Method == http.MethodPost && r.URL.Path == "/api/hub/pair") ||
 			(r.Method == http.MethodOptions && hubCORSPaths[r.URL.Path]) {
 			h.ServeHTTP(w, r)

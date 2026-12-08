@@ -53,6 +53,19 @@ type WebConfig struct {
 	// a VPN's DNS name: they go into the generated cert and the addresses
 	// the installed app learns.
 	ExtraHosts []string `toml:"extra_hosts"`
+	// TrustedProxies are reverse proxies in front of mo web (addresses or
+	// CIDRs, e.g. a Cloud Run proxy's subnet). A request from one has its
+	// failed logins counted against the client X-Forwarded-For names, not
+	// against the proxy (which every client would share).
+	TrustedProxies []string `toml:"trusted_proxies"`
+	// IAPAudience turns on checking Google IAP's signed header on every
+	// request (all but loopback ones): "/projects/<number>/locations/
+	// <region>/services/<service>" for IAP on Cloud Run. IAPEmails are the
+	// accounts allowed in (required with it). IAPLogin lets a request IAP
+	// signed stand in for mo's own login.
+	IAPAudience string   `toml:"iap_audience"`
+	IAPEmails   []string `toml:"iap_emails"`
+	IAPLogin    bool     `toml:"iap_login"`
 }
 
 // ListenAddr returns Addr, or the default when unset. A method rather than a

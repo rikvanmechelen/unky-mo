@@ -3,7 +3,6 @@ package web
 import (
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -51,11 +50,10 @@ func (l *pairLimiter) fail(ip string, now time.Time) {
 }
 
 func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	if ip, ok := r.Context().Value(clientIPKey{}).(string); ok {
+		return ip // behind a trusted proxy (TrustedProxies.Wrap)
 	}
-	return host
+	return remoteHost(r)
 }
 
 // sameOrigin reports whether a request's Origin (when it has one) is the

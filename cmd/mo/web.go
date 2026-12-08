@@ -85,7 +85,17 @@ func webCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if creds == nil && !web.IsLoopbackAddr(addr) {
+			var iap *web.IAPVerifier
+			if cfg.Web.IAPAudience != "" {
+				if iap, err = web.NewIAPVerifier(cfg.Web.IAPAudience, cfg.Web.IAPEmails, cfg.Web.IAPLogin); err != nil {
+					return err
+				}
+			} else if cfg.Web.IAPLogin || len(cfg.Web.IAPEmails) > 0 {
+				return fmt.Errorf("iap_login and iap_emails need iap_audience")
+			}
+			// IAP's checked header is a login too: every non-loopback
+			// request must carry one signed for an allowed account.
+			if creds == nil && iap == nil && !web.IsLoopbackAddr(addr) {
 				return fmt.Errorf("refusing to serve on non-loopback %s without auth: run 'mo web auth set' first", addr)
 			}
 
@@ -141,6 +151,14 @@ func webCmd() *cobra.Command {
 			if creds != nil {
 				handler = web.RequireLogin(handler, creds, deps.Devices)
 				authNote = "login as " + creds.Username
+			}
+			proxies, err := web.ParseTrustedProxies(cfg.Web.TrustedProxies)
+			if err != nil {
+				return err
+			}
+			handler = proxies.Wrap(iap.Wrap(handler))
+			if iap != nil {
+				authNote += ", IAP for " + strings.Join(cfg.Web.IAPEmails, ", ")
 			}
 
 			if cfg.Web.DisableTLS {
