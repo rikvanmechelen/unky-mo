@@ -27,12 +27,20 @@ func TestIntegrationParkedTerminalRoundTrip(t *testing.T) {
 		t.Fatalf("NewWindowInSession: %v", err)
 	}
 
-	panes, err := c.ListSessionPanes("mo-terms-x")
-	if err != nil {
-		t.Fatalf("ListSessionPanes: %v", err)
-	}
-	if len(panes) != 2 || panes[1].ID != pane || panes[1].Cwd != "/tmp" || panes[1].Command == "" {
-		t.Fatalf("want the initial pane plus %s in /tmp, got %+v", pane, panes)
+	// Right after the fork, Linux reports the new pane's process as "tmux"
+	// in the server's cwd until it execs the shell in /tmp; wait for that.
+	tmp, _ := filepath.EvalSymlinks("/tmp") // /private/tmp on macOS
+	var panes []TermPane
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if panes, err = c.ListSessionPanes("mo-terms-x"); err != nil {
+			t.Fatalf("ListSessionPanes: %v", err)
+		}
+		if len(panes) == 2 && panes[1].ID == pane && panes[1].Cwd == tmp && panes[1].Command != "" && panes[1].Command != "tmux" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("want the initial pane plus %s running a shell in %s, got %+v", pane, tmp, panes)
+		}
 	}
 	if d, err := c.PaneDetails(pane); err != nil || d.ID != pane {
 		t.Fatalf("PaneDetails: %+v, %v", d, err)

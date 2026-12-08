@@ -1,11 +1,36 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// wantSocket is the hook socket's default for stateDir: inside it, unless
+// that path is too long for a unix socket (macOS's temp dir often is).
+func wantSocket(stateDir string) string {
+	if p := filepath.Join(stateDir, "hook.sock"); len(p) < maxSocketPath {
+		return p
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("unky-mo-%d", os.Getuid()), "hook.sock")
+}
+
+// A state dir short enough keeps the socket inside it; one too long for a
+// unix socket path falls back to a per-user dir under the temp dir.
+func TestDefaultSocketPathLength(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", "/s")
+	if got := DefaultSocketPath(); got != "/s/unky-mo/hook.sock" {
+		t.Errorf("short state dir: got %q", got)
+	}
+	long := "/" + strings.Repeat("d", maxSocketPath)
+	t.Setenv("XDG_STATE_HOME", long)
+	want := filepath.Join(os.TempDir(), fmt.Sprintf("unky-mo-%d", os.Getuid()), "hook.sock")
+	if got := DefaultSocketPath(); got != want {
+		t.Errorf("long state dir: got %q, want %q", got, want)
+	}
+}
 
 // isolateConfig points HOME + XDG_CONFIG_HOME at a temp dir so Load reads
 // test-local files.
@@ -26,7 +51,7 @@ func TestLoadMissingFileReturnsDefaults(t *testing.T) {
 	if cfg.TmuxSession != "mo" {
 		t.Errorf("TmuxSession default: want %q, got %q", "mo", cfg.TmuxSession)
 	}
-	if want := filepath.Join(home, ".local", "state", "unky-mo", "hook.sock"); cfg.SocketPath != want {
+	if want := wantSocket(filepath.Join(home, ".local", "state", "unky-mo")); cfg.SocketPath != want {
 		t.Errorf("SocketPath default: want %q, got %q", want, cfg.SocketPath)
 	}
 	if !cfg.ScanOnStartup {
@@ -92,7 +117,7 @@ tmux_session = "custom-mo"
 	if len(cfg.WorkspaceDirs) != 2 {
 		t.Errorf("WorkspaceDirs: want 2, got %d", len(cfg.WorkspaceDirs))
 	}
-	if cfg.SocketPath != filepath.Join(stateDir, "hook.sock") {
+	if cfg.SocketPath != wantSocket(stateDir) {
 		t.Errorf("SocketPath default should apply: got %q", cfg.SocketPath)
 	}
 	if cfg.StateFilePath != filepath.Join(stateDir, "state.json") {

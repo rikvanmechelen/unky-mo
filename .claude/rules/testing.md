@@ -2,7 +2,7 @@
 
 ## Make targets
 
-`make test`, `make test-race`, `make test-expectfail`, `make test-integration`, `make mocks` (regenerate mocks after changing an interface), `make mocks-check` (CI idempotency check).
+`make test`, `make ci` (the GitHub workflow's steps in a Linux container like its runner, `tools/ci/`), `make test-race`, `make test-expectfail`, `make test-integration`, `make mocks` (regenerate mocks after changing an interface), `make mocks-check` (CI idempotency check).
 
 ## Mocking
 

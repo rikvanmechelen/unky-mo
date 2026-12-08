@@ -9,7 +9,7 @@ ifeq ($(GOBIN),)
 GOBIN := $(shell go env GOPATH)/bin
 endif
 
-.PHONY: build install clean test test-race test-expectfail test-integration mocks mocks-check codemirror fmt fmt-check
+.PHONY: build install clean ci test test-race test-expectfail test-integration mocks mocks-check codemirror fmt fmt-check
 
 build:
 	go build $(LDFLAGS) -o $(BINARY) ./cmd/mo
@@ -44,6 +44,13 @@ fmt-check:
 # Formatting first, so an unformatted file fails locally as it would in CI.
 test: fmt-check
 	go test ./...
+
+# ci runs .github/workflows/test.yml's steps in a Linux container (needs
+# docker), on a copy of the working tree: what GitHub would report.
+ci:
+	docker build -q -t unky-mo-ci tools/ci >/dev/null
+	docker run --rm -v "$(CURDIR)":/src:ro -v unky-mo-ci-gocache:/home/runner/.cache -v unky-mo-ci-gomod:/home/runner/go \
+		unky-mo-ci sh /src/tools/ci/run.sh
 
 test-race:
 	go test -race ./...

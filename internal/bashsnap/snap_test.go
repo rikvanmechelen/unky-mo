@@ -21,7 +21,12 @@ func gitRepo(t *testing.T) string {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
-	dir := t.TempDir()
+	// Git reports the checkout by its real path; macOS's temp dir is
+	// behind a symlink (/var -> /private/var).
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	run(t, dir, "init", "-q", "-b", "main")
 	run(t, dir, "config", "user.email", "t@example.com")
 	run(t, dir, "config", "user.name", "t")
