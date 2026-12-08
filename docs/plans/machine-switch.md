@@ -1,6 +1,8 @@
 # Switching machines from the app, names and badges
 
-**Status:** plan, 2026-12-08. Builds on `pwa.md` (launcher, shell, IAP).
+**Status:** steps 1–4 built on main 2026-12-08 and checked in headless Chrome with two scratch machines (chip and badge on the three pages, light and dark, phone width; rename surviving a reload; "Open on start" going to the other machine, and falling back to this address when it's down). Step 5 is in `unky-mo-gcp`. Step 6 (device probes) is open. Builds on `pwa.md` (launcher, shell, IAP).
+
+**Decided after the plan:** one "Open on start" machine, not a list. Badges have a color from a fixed set (`badge_color`: gray, blue, green, yellow, red, purple). `learnMachine` still moves `last` (the plan said only an explicit open should): with an explicit start machine, `last` is only the fallback, so changing it would have churned the existing behavior for nothing. `forwardDecision` answers `wait` while the start machine's search runs, and its `go` names the machine (`id`). The list now searches every machine when it's opened with `?stay`, so it shows which ones answer before one is picked.
 
 ## Goal
 
