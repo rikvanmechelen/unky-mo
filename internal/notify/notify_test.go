@@ -309,7 +309,14 @@ func TestSendLoggedAppendsMessages(t *testing.T) {
 // The socket is the owner's alone, in a directory only the owner can enter,
 // and a stale socket from an earlier run is replaced.
 func TestServerSocketIsPrivate(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	// Under /tmp like startServer: t.TempDir() on macOS can pass the
+	// 104-byte socket path limit (bind: invalid argument).
+	base, err := os.MkdirTemp("/tmp", "mo-notify-test-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	dir := filepath.Join(base, "state")
 	sock := filepath.Join(dir, "hook.sock")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
