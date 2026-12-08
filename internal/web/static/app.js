@@ -46,12 +46,17 @@ function agentPicker() {
 // startSession posts a launch/resume and lands on the session's chat. A busy
 // primary window comes back as 409 + choices — the TUI's switch / park+new /
 // concurrent menu — which we show and re-post with the picked mode.
-async function startSession(projectName, body, button) {
+// opts.windowID starts next to that window's session instead (the server
+// works out its project and checkout).
+async function startSession(projectName, body, button, opts = {}) {
   const label = button ? button.textContent : "";
   if (button) { button.disabled = true; button.textContent = "Starting…"; }
+  const url = opts.windowID
+    ? `/api/windows/${encodeURIComponent(opts.windowID)}/sessions`
+    : `/api/projects/${encodeURIComponent(projectName)}/sessions`;
   try {
     for (;;) {
-      const res = await fetch(`/api/projects/${encodeURIComponent(projectName)}/sessions`, {
+      const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -208,6 +213,19 @@ function sessionNote(p) {
   return "";
 }
 
+// newSessionButton starts another session in a row's checkout, like that
+// checkout's "New session" on the project page (a busy window gets the same
+// switch / replace / run alongside menu). The server works out the project
+// and branch from the window (handleWindowLaunch). External sessions belong
+// to no project.
+function newSessionButton(p) {
+  if (p.section === "external" || !p.window_id) return [];
+  const where = p.branch ? `${p.window_name} (${p.branch})` : p.window_name;
+  const btn = el("button", { class: "link-btn", type: "button", text: "New session", title: `Start another session where ${where} runs` });
+  btn.addEventListener("click", () => startSession("", {}, btn, { windowID: p.window_id }));
+  return [btn];
+}
+
 function renderSessions(projects) {
   const body = document.getElementById("sessions-body");
   const count = document.getElementById("sessions-count");
@@ -230,6 +248,7 @@ function renderSessions(projects) {
       el("span", { class: "session-row__action" }, p.window_id
         ? [
             el("a", { href: chatURL(p.window_id), text: "Open chat" }),
+            ...newSessionButton(p),
             ...(p.session_id ? [el("button", {
               class: "link-btn link-btn--danger",
               type: "button",

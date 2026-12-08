@@ -234,7 +234,7 @@ h1, h2 {
 /* ── Sessions table ─────────────────────────────────────────── */
 .sessions-head, .session-row {
   display: grid;
-  grid-template-columns: 200px 3fr 2fr 4fr 3fr 160px;
+  grid-template-columns: 200px 3fr 2fr 4fr 3fr 280px;
   column-gap: 24px;
   align-items: center;
 }

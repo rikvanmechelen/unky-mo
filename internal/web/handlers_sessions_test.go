@@ -154,6 +154,69 @@ func TestLaunchFreshIntoFreePrimary(t *testing.T) {
 	}
 }
 
+// The Sessions table's "New session" names only the window: the server
+// takes the project and branch from its state row (Parent for a worktree
+// row, the project at the path for the main checkout) and launches there,
+// with the same busy-primary choices as the project page.
+func TestWindowLaunch(t *testing.T) {
+	t.Run("worktree row", func(t *testing.T) {
+		row := liveRow("/ws/alpha.worktrees/feat", "alpha@feat [2]", "@7", sessA, 2)
+		row.Name, row.Parent = "@feat [2]", "alpha"
+		f := newSessionFixture(t, row)
+		rec := f.do(http.MethodPost, "/api/windows/@7/sessions", `{}`)
+		var got conflictResponse
+		if rec.Code != http.StatusConflict || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Primary == nil || got.Primary.WindowID != "@7" {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		f.sessions.EXPECT().LaunchSibling(gomock.Any()).DoAndReturn(func(p ops.SiblingParams) (*ops.LaunchResult, error) {
+			if p.Cwd != "/ws/alpha.worktrees/feat" || p.Branch != "feat" || p.AgentKey != "g" {
+				t.Errorf("sibling params: %+v", p)
+			}
+			return &ops.LaunchResult{Target: "mo:@8"}, nil
+		})
+		rec = f.do(http.MethodPost, "/api/windows/@7/sessions", `{"mode":"sibling","agent":"g"}`)
+		if got := decodeWindowID(t, rec); got != "@8" {
+			t.Errorf("window: %q", got)
+		}
+	})
+	t.Run("sibling on the main checkout", func(t *testing.T) {
+		row := liveRow("/ws/alpha", "alpha [analytics]", "@3", sessA, -1)
+		row.Name = "alpha [analytics]"
+		f := newSessionFixture(t, row)
+		rec := f.do(http.MethodPost, "/api/windows/@3/sessions", `{}`)
+		var got conflictResponse
+		if rec.Code != http.StatusConflict || json.Unmarshal(rec.Body.Bytes(), &got) != nil || strings.Join(got.Choices, ",") != "switch,replace,sibling" {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+	})
+	// Refusals reach no SessionOps call (the mock has no expectations) and
+	// never create a worktree.
+	external := liveRow("/tmp/x", "x", "@4", sessA, 0)
+	external.Section = "external"
+	gone := liveRow("/ws/alpha.worktrees/old", "alpha@old", "@5", sessA, 0)
+	gone.Parent = "alpha"
+	stranger := liveRow("/ws/beta", "beta", "@6", sessA, 0)
+	stranger.Name = "beta"
+	for name, tc := range map[string]struct {
+		window, body string
+		want         int
+	}{
+		"unknown window":          {"@42", `{}`, 404},
+		"external session":        {"@4", `{}`, 404},
+		"no longer a checkout":    {"@5", `{}`, 404},
+		"not in a known project":  {"@6", `{}`, 404},
+		"bad mode":                {"@3", `{"mode":"nuke"}`, 400},
+		"unknown agent":           {"@3", `{"agent":"zz"}`, 400},
+		"bad body":                {"@3", `nope`, 400},
+		"no path, cwd, or branch": {"@3", `{"branch":"old","cwd":"/etc"}`, 409},
+	} {
+		f := newSessionFixture(t, liveRow("/ws/alpha", "alpha", "@3", sessA, 0), external, gone, stranger)
+		if rec := f.do(http.MethodPost, "/api/windows/"+tc.window+"/sessions", tc.body); rec.Code != tc.want {
+			t.Errorf("%s: %d, want %d (%s)", name, rec.Code, tc.want, rec.Body)
+		}
+	}
+}
+
 func TestLaunchResumeInWorktreeWithAgent(t *testing.T) {
 	f := newSessionFixture(t)
 	f.history.EXPECT().TranscriptExists("/ws/alpha.worktrees/feat", sessA).Return(true)

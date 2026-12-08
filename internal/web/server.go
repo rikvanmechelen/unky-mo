@@ -141,6 +141,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sessions/{windowID}/menu/keys", s.handleMenuKeys)
 	s.mux.HandleFunc("GET /api/windows/{windowID}/startup", s.handleStartup)
 	s.mux.HandleFunc("POST /api/windows/{windowID}/startup", s.handleAnswerStartup)
+	s.mux.HandleFunc("POST /api/windows/{windowID}/sessions", s.handleWindowLaunch)
 	s.mux.HandleFunc("GET /api/sessions/{windowID}/shells", s.handleShells)
 	s.mux.HandleFunc("GET /api/sessions/{windowID}/shells/{pid}/output", s.handleShellOutput)
 	s.mux.HandleFunc("GET /api/sessions/{windowID}/subagents", s.handleSubagents)

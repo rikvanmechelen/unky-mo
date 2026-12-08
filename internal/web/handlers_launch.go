@@ -31,6 +31,11 @@ type launchRequest struct {
 	// Off by default: whoever is in the browser usually isn't at the
 	// terminal, and jumping its view around would be a surprise.
 	Focus bool `json:"focus"`
+	// CheckoutOnly refuses (404) a branch with no checkout instead of
+	// creating a worktree for it. Set by handleWindowLaunch only, never by
+	// the browser: that start is next to a running session, never somewhere
+	// new.
+	CheckoutOnly bool `json:"-"`
 }
 
 type launchResponse struct {
@@ -81,6 +86,78 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
 		return
 	}
+	s.launch(w, name, path, req)
+}
+
+// handleWindowLaunch starts another session where a live window's session
+// runs (the Sessions table's "New session"), like that checkout's "New
+// session" on the project page: the body is {agent, mode, focus}, and a busy
+// primary window gets the same 409 + choices. The project and branch come
+// from the window's state row: Parent for a worktree row, else the project
+// at the row's path, and the branch checked out at that path. An external
+// session, or a path that's no longer one of the project's checkouts, is a
+// 404 with no tmux call.
+func (s *Server) handleWindowLaunch(w http.ResponseWriter, r *http.Request) {
+	windowID := r.PathValue("windowID")
+	var body struct {
+		Agent string `json:"agent"`
+		Mode  string `json:"mode"`
+		Focus bool   `json:"focus"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSmallBody)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
+		return
+	}
+	var row *state.ProjectState
+	if st := s.readState(); st != nil {
+		for i := range st.Projects {
+			if p := &st.Projects[i]; p.WindowID == windowID && windowID != "" {
+				row = p
+				break
+			}
+		}
+	}
+	if row == nil || row.Section == "external" || row.Path == "" {
+		writeError(w, http.StatusNotFound, fmt.Errorf("no project session in window %s", windowID))
+		return
+	}
+	projects, err := s.deps.Projects.LoadProjects()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	var proj *project.Project
+	for i := range projects {
+		if (row.Parent != "" && projects[i].Name == row.Parent) || (row.Parent == "" && projects[i].Path == row.Path) {
+			proj = &projects[i]
+			break
+		}
+	}
+	if proj == nil {
+		writeError(w, http.StatusNotFound, fmt.Errorf("window %s isn't in a known project", windowID))
+		return
+	}
+	branches, err := s.deps.Worktrees.ListBranches(proj.Path)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	branch := ""
+	for _, b := range branches {
+		if checkoutPath(proj.Path, b) == row.Path {
+			branch = b.Name
+			break
+		}
+	}
+	if branch == "" {
+		writeError(w, http.StatusNotFound, fmt.Errorf("%s isn't one of %s's checkouts", row.Path, proj.Name))
+		return
+	}
+	s.launch(w, proj.Name, proj.Path, launchRequest{Branch: branch, Agent: body.Agent, Mode: body.Mode, Focus: body.Focus, CheckoutOnly: true})
+}
+
+// launch starts or resumes a session on the project at path, on req.Branch.
+func (s *Server) launch(w http.ResponseWriter, name, path string, req launchRequest) {
 	switch req.Mode {
 	case "", "switch", "replace", "sibling":
 	default:
@@ -122,6 +199,10 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if checkout == nil || checkoutPath(path, *checkout) == "" {
+		if req.CheckoutOnly {
+			writeError(w, http.StatusNotFound, fmt.Errorf("branch %q has no checkout in %s", req.Branch, name))
+			return
+		}
 		s.launchWorktree(w, name, path, req, agent)
 		return
 	}
