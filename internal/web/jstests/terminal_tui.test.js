@@ -1,38 +1,32 @@
-// Tests for tuiFollow and tuiNeedsFront in static/terminal.js: the home
-// screen's mo tab following the TUI to a session's window (its chat view).
+// Tests for the home screen's mo tab in static/terminal.js: it mirrors what
+// a terminal attached to mo's session shows, the TUI or, after the TUI
+// switched, a session's Claude pane.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { tuiFollow, tuiNeedsFront, TUI_FOLLOW_MS } = require("../static/terminal.js");
+const { tuiTab, tuiInputPath } = require("../static/terminal.js");
 
-const away = (active, attached = false) => ({ active, away: true, attached });
+const away = { active: "@5", name: "proj", away: true, attached: false };
+const inFront = { active: "@0", name: "mo", away: false, attached: false };
 
-test("tuiFollow opens the window the TUI switched to after a key from here", () => {
-  assert.equal(tuiFollow("@0", away("@5"), 1000, 1500), "@5");
-  // Switched between two sessions' windows.
-  assert.equal(tuiFollow("@5", away("@7"), 1000, 1500), "@7");
-  // Attached: the terminal moved too, and this browser follows as well.
-  assert.equal(tuiFollow("@0", away("@5", true), 1000, 1500), "@5");
+test("tuiTab names the TUI, or the session window it switched to", () => {
+  assert.deepEqual(tuiTab(inFront), { label: "mo", away: false, window: null, hint: "Keys go straight to the mo TUI, as if you were at its terminal." });
+  assert.deepEqual(tuiTab(away), {
+    label: "mo › proj", away: true, window: "@5",
+    hint: "This is Claude Code's own screen in proj, as a terminal shows it. Keys go straight to Claude.",
+  });
+  // Not known yet (or mo's window can't be read): the TUI.
+  assert.equal(tuiTab(undefined).label, "mo");
+  assert.equal(tuiTab(null).away, false);
 });
 
-test("tuiFollow waits for a launch's switch, but not forever", () => {
-  assert.equal(tuiFollow("@0", away("@5"), 1000, 1000 + TUI_FOLLOW_MS - 1), "@5");
-  assert.equal(tuiFollow("@0", away("@5"), 1000, 1000 + TUI_FOLLOW_MS), null);
+test("tuiTab caps a long window name in the label", () => {
+  const t = tuiTab({ ...away, name: "x".repeat(80) });
+  assert.ok(t.label.length <= 40, t.label);
 });
 
-test("tuiFollow ignores what this browser didn't cause or can't see changing", () => {
-  assert.equal(tuiFollow("@0", away("@5"), 0, 1500), null, "no key sent from here");
-  assert.equal(tuiFollow("@5", away("@5"), 1000, 1500), null, "nothing changed");
-  assert.equal(tuiFollow(null, away("@5"), 1000, 1500), null, "first look");
-  assert.equal(tuiFollow("@5", { active: "@0", away: false, attached: false }, 1000, 1500), null, "back to the TUI");
-  assert.equal(tuiFollow("@0", undefined, 1000, 1500), null);
-  assert.equal(tuiFollow("@0", away("@5"), 2000, 1500), null, "a clock that went back");
-});
-
-test("tuiNeedsFront: detached and left on a session's window, with no switch pending", () => {
-  assert.equal(tuiNeedsFront(away("@5"), 0, 1500), true);
-  assert.equal(tuiNeedsFront(away("@5"), 1000, 1000 + TUI_FOLLOW_MS), true);
-  assert.equal(tuiNeedsFront(away("@5"), 1000, 1500), false, "a switch from here may be under way");
-  assert.equal(tuiNeedsFront(away("@5", true), 0, 1500), false, "an attached terminal is someone's view");
-  assert.equal(tuiNeedsFront({ active: "@0", away: false, attached: false }, 0, 1500), false);
-  assert.equal(tuiNeedsFront(undefined, 0, 1500), false);
+test("tuiInputPath names the window the browser is showing", () => {
+  assert.equal(tuiInputPath("/api/home/terminals/1/keys", away), "/api/home/terminals/1/keys?view=%405");
+  assert.equal(tuiInputPath("/api/home/terminals/1/input", inFront), "/api/home/terminals/1/input?view=%400");
+  // Nothing seen yet: no view, which the server accepts only for the TUI.
+  assert.equal(tuiInputPath("/api/home/terminals/1/keys", null), "/api/home/terminals/1/keys");
 });

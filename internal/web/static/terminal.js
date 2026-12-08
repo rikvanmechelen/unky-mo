@@ -16,27 +16,28 @@
 const TERM_LIST_MS = 3000;
 const TERM_OUTPUT_MS = 1000;
 
-// The home screen's mo tab shows window 0 of mo's tmux session, so a switch
-// the TUI makes (Enter on a session, a launch) happens out of view. The
-// browser's stand-in for being in a session's window is its chat view: the
-// tab follows a switch to there when this browser sent the TUI a key in the
-// last TUI_FOLLOW_MS (a launch's switch comes after its window is made).
-const TUI_FOLLOW_MS = 30000;
-
-const tuiKeyRecent = (keyAt, now) => keyAt > 0 && now - keyAt >= 0 && now - keyAt < TUI_FOLLOW_MS;
-
-// tuiFollow: the window to open, given the window in front before (prev,
-// null before the first look) and now (the output's tui), or null.
-function tuiFollow(prev, tui, keyAt, now) {
-  if (!tui || !tui.away || !tui.active || prev == null || tui.active === prev) return null;
-  return tuiKeyRecent(keyAt, now) ? tui.active : null;
+// The home screen's mo tab mirrors what a terminal attached to mo's tmux
+// session shows: the TUI (window 0), or, once the TUI switched to a
+// session's window, that window's Claude pane, as Claude Code draws it (for
+// when the chat view's parsing falls short). tui is the output's report of
+// the window in front ({active, name, away, attached}).
+function tuiTab(tui) {
+  if (!tui || !tui.away) {
+    return { label: "mo", away: false, window: null, hint: "Keys go straight to the mo TUI, as if you were at its terminal." };
+  }
+  const name = String(tui.name || tui.active);
+  return {
+    label: "mo › " + (name.length > 34 ? name.slice(0, 33) + "…" : name),
+    away: true,
+    window: tui.active,
+    hint: `This is Claude Code's own screen in ${name}, as a terminal shows it. Keys go straight to Claude.`,
+  };
 }
 
-// tuiNeedsFront: no terminal is attached and a session's window was left in
-// front (a switch followed earlier, or made with nobody looking): put the
-// TUI back in front, so the next switch to that same window shows up.
-function tuiNeedsFront(tui, keyAt, now) {
-  return Boolean(tui && tui.away && !tui.attached && !tuiKeyRecent(keyAt, now));
+// tuiInputPath adds the window the browser is showing to a keys, input or
+// interrupt path: the server types nothing when another one is in front.
+function tuiInputPath(path, tui) {
+  return tui && tui.active ? `${path}?view=${encodeURIComponent(tui.active)}` : path;
 }
 const TERM_LIVE_KEY = "mo.termLive";
 // The output's height, set by dragging the drawer's top edge.
@@ -312,6 +313,10 @@ function createTerminalDrawer(root, opts = {}) {
     class: "term-drawer__new", type: "button", text: "Start mo", hidden: "",
     title: "The mo TUI isn't running: start it in window 0 of its tmux session, where `mo` would",
   });
+  // The mo tab showing a session's Claude pane: back to the TUI, or that
+  // session's chat view.
+  const backBtn = el("button", { class: "term-drawer__new", type: "button", text: "Back to mo", hidden: "", title: "Show the mo TUI again (window 0 of its tmux session)" });
+  const chatLink = el("a", { class: "term-drawer__new", href: "/", text: "Open chat", hidden: "", title: "This session's chat view" });
   const errorEl = el("span", { class: "term-drawer__error" });
   const emptyEl = el("span", { class: "term-drawer__empty", text: "No terminals" });
   const outputEl = el("pre", { class: "term-drawer__output" });
@@ -348,7 +353,7 @@ function createTerminalDrawer(root, opts = {}) {
   });
   root.replaceChildren(
     handle,
-    el("div", { class: "term-drawer__bar" }, [tabsEl, emptyEl, startBtn, newBtn, el("span", { class: "term-drawer__spacer" }), errorEl, liveBtn, fullBtn, closeBtn, toggleBtn]),
+    el("div", { class: "term-drawer__bar" }, [tabsEl, emptyEl, startBtn, backBtn, chatLink, newBtn, el("span", { class: "term-drawer__spacer" }), errorEl, liveBtn, fullBtn, closeBtn, toggleBtn]),
     body
   );
 
@@ -363,9 +368,7 @@ function createTerminalDrawer(root, opts = {}) {
   let listed = false; // the list has loaded once (Start mo waits for it)
   let wantTUI = false; // Start mo was pressed: open the TUI's tab once it's listed
   let lastOutput = null;
-  let tuiKeyAt = 0; // when a key last went to the mo TUI from here
-  let tuiActive = null; // the window in front of mo's session at the last look
-  let tuiFronting = false;
+  let tuiView = null; // the mo tab's window in front, from its last output (tuiTab)
   let lastScreen = null; // the selected terminal's last capture, redrawn when focus moves
   let gen = 0; // bumped on window switch; stale responses are dropped
   let outSeq = 0; // bumped by each live keystroke batch; older polls are dropped
@@ -393,8 +396,10 @@ function createTerminalDrawer(root, opts = {}) {
   function tabs() {
     return [
       ...terminals.map((t) => t.tui ? {
-        key: t.id, label: t.name, mark: " is-tui",
-        title: "The running mo TUI (window 0 of its tmux session)" +
+        key: t.id, label: tuiTab(tuiView).label, mark: " is-tui",
+        title: (tuiTab(tuiView).away
+          ? "A session's Claude pane, where the mo TUI switched to (Back to mo returns)"
+          : "The running mo TUI (window 0 of its tmux session)") +
           (t.visible ? ": a terminal is attached to it, so it keeps that terminal's size" : ""),
       } : {
         key: t.id, label: t.name, mark: t.visible ? " is-visible" : "",
@@ -457,9 +462,13 @@ function createTerminalDrawer(root, opts = {}) {
     const writable = !!selected && !isShell(selected); // shells are read-only
     form.hidden = !writable || live;
     hintEl.hidden = !writable || !live;
-    hintEl.textContent = isTUI(selected)
-      ? "Keys go straight to the mo TUI, as if you were at its terminal."
+    const tuiNow = isTUI(selected) ? tuiTab(tuiView) : null;
+    hintEl.textContent = tuiNow
+      ? tuiNow.hint
       : "Keys go straight to the shell: Tab completes, ↑ and Ctrl-R search history. Select text to copy.";
+    backBtn.hidden = !(tuiNow && tuiNow.away && opts.startTUI);
+    chatLink.hidden = !(tuiNow && tuiNow.away);
+    if (tuiNow && tuiNow.away) chatLink.href = `/chat?window=${encodeURIComponent(tuiNow.window)}`;
     startBtn.hidden = !opts.startTUI || !listed || terminals.some((t) => t.tui);
     keysRow.hidden = !writable || !live;
     sink.disabled = !writable || !live;
@@ -642,17 +651,16 @@ function createTerminalDrawer(root, opts = {}) {
     const batch = pending;
     pending = [];
     sending = true;
-    if (isTUI(pane)) tuiKeyAt = Date.now();
     const seq = ++outSeq;
     try {
       const keys = batch.filter((k) => !k.paste);
       const paste = batch.filter((k) => k.paste).map((k) => k.paste).join("");
       if (keys.length) {
-        const data = await call("POST", `${base()}/${pane}/keys`, { keys });
+        const data = await call("POST", inputPath(pane, "keys"), { keys });
         if (g === gen && pane === selected && seq === outSeq) showScreen(data);
       }
       if (paste) {
-        const data = await call("POST", `${base()}/${pane}/keys`, { paste });
+        const data = await call("POST", inputPath(pane, "keys"), { paste });
         if (g === gen && pane === selected && seq === outSeq) showScreen(data);
       }
       setError("");
@@ -661,30 +669,27 @@ function createTerminalDrawer(root, opts = {}) {
       if (batch.some((k) => k.key === "Enter")) setTimeout(refreshOutput, 250);
     } catch (err) {
       if (g === gen) setError(err.message);
+      if (g === gen && isTUI(pane)) setTimeout(refreshOutput, 0); // another window may be in front
     } finally {
       sending = false;
       if (g === gen) sendKeys(); else pending = [];
     }
   }
 
-  // followTUI opens the chat of the window the TUI just switched to.
-  function followTUI(tui) {
-    const prev = tuiActive;
-    tuiActive = tui ? tui.active : null;
-    const to = tuiFollow(prev, tui, tuiKeyAt, Date.now());
-    if (to) {
-      tuiKeyAt = 0;
-      // Not attached: put the TUI back in front first, so picking this
-      // same session again later is a switch too (the server checks).
-      const front = opts.startTUI && !tui.attached ? call("POST", `${opts.startTUI}/front`).catch(() => {}) : Promise.resolve();
-      front.then(() => location.assign(`/chat?window=${encodeURIComponent(to)}`));
-      return;
-    }
-    if (opts.startTUI && !tuiFronting && tuiNeedsFront(tui, tuiKeyAt, Date.now())) {
-      tuiFronting = true;
-      call("POST", `${opts.startTUI}/front`).catch(() => {}).finally(() => { tuiFronting = false; });
-    }
+  // setTUIView takes the mo tab's window in front from its output; the tab
+  // label, hint and buttons follow it.
+  function setTUIView(tui) {
+    const was = JSON.stringify(tuiView);
+    tuiView = tui || null;
+    if (JSON.stringify(tuiView) !== was) render();
   }
+
+  // inputPath is where keys, a line or Ctrl-C go; the mo tab names the
+  // window it shows, and a 409 means another one is in front now.
+  const inputPath = (pane, what) => {
+    const path = `${base()}/${pane}/${what}`;
+    return isTUI(pane) ? tuiInputPath(path, tuiView) : path;
+  };
 
   async function call(method, path, payload) {
     const res = await fetch(path, {
@@ -751,7 +756,7 @@ function createTerminalDrawer(root, opts = {}) {
       if (g !== gen || pane !== selected || seq !== outSeq || sending) return;
       if (!isShell(pane)) {
         showScreen(data);
-        if (isTUI(pane)) followTUI(data.tui);
+        if (isTUI(pane)) setTUIView(data.tui);
         return;
       }
       if (data.text === lastOutput) return;
@@ -767,9 +772,8 @@ function createTerminalDrawer(root, opts = {}) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!selected || isShell(selected)) return;
-    if (isTUI(selected)) tuiKeyAt = Date.now();
     try {
-      await call("POST", `${base()}/${selected}/input`, { text: input.value });
+      await call("POST", inputPath(selected, "input"), { text: input.value });
       input.value = "";
       setError("");
       outputEl.scrollTop = outputEl.scrollHeight;
@@ -863,7 +867,7 @@ function createTerminalDrawer(root, opts = {}) {
   ctrlC.addEventListener("click", async () => {
     if (!selected || isShell(selected)) return;
     try {
-      await call("POST", `${base()}/${selected}/interrupt`);
+      await call("POST", inputPath(selected, "interrupt"));
       setTimeout(refreshOutput, 150);
     } catch (err) {
       setError(err.message);
@@ -885,6 +889,19 @@ function createTerminalDrawer(root, opts = {}) {
       setError(err.message);
     } finally {
       newBtn.disabled = false;
+    }
+  });
+
+  backBtn.addEventListener("click", async () => {
+    backBtn.disabled = true;
+    try {
+      await call("POST", `${opts.startTUI}/front`);
+      setError("");
+      refreshOutput();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      backBtn.disabled = false;
     }
   });
 
@@ -1022,5 +1039,5 @@ function createTerminalDrawer(root, opts = {}) {
 }
 
 if (typeof module === "object" && module.exports) {
-  module.exports = { termLinks, screenLinks, tuiFollow, tuiNeedsFront, TUI_FOLLOW_MS };
+  module.exports = { termLinks, screenLinks, tuiTab, tuiInputPath };
 }

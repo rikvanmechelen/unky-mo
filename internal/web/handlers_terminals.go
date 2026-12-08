@@ -141,21 +141,55 @@ func (s *Server) handleTerminalOutput(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sc, err := s.deps.Terminals.Capture(t.ID)
+	pane, win := s.tuiPane(t)
+	sc, err := s.deps.Terminals.Capture(pane)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
 	view := newScreenView(sc)
-	// The TUI's pane also says which window is in front: picking a session
-	// in the TUI selects that window, which the browser can't see in
-	// window 0's pane, so it follows the switch to the window's chat.
-	if t.TUI {
-		if win, err := s.deps.Terminals.TUIWindow(); err == nil {
-			view.TUI = &win
+	view.TUI = win
+	writeJSON(w, view)
+}
+
+// tuiPane is the pane a request for terminal t reaches. The mo tab (the
+// TUI's own pane) mirrors what a terminal attached to mo's session shows:
+// the TUI, or, once the TUI switched to a session's window, that window's
+// Claude pane, so the session can be seen as Claude Code draws it when the
+// chat view's parsing falls short. win describes mo's window in front; nil
+// for any other terminal, or when it can't be read (then the TUI's pane).
+func (s *Server) tuiPane(t ops.Terminal) (string, *ops.TUIWindow) {
+	if !t.TUI {
+		return t.ID, nil
+	}
+	win, err := s.deps.Terminals.TUIWindow()
+	if err != nil {
+		return t.ID, nil
+	}
+	if win.Away && win.Pane != "" {
+		return win.Pane, &win
+	}
+	return t.ID, &win
+}
+
+// inputPane is the pane keys, a line or Ctrl-C go to. For the mo tab the
+// browser names the window it was showing (?view=, the output's
+// tui.active); when another window is in front now (the TUI switched, or
+// someone at the attached terminal did), nothing is typed: 409.
+func (s *Server) inputPane(w http.ResponseWriter, r *http.Request) (string, bool) {
+	t, ok := s.ownedTerminalInfo(w, r)
+	if !ok {
+		return "", false
+	}
+	pane, win := s.tuiPane(t)
+	if win != nil {
+		view := r.URL.Query().Get("view")
+		if view != win.Active && !(view == "" && !win.Away) {
+			writeError(w, http.StatusConflict, fmt.Errorf("the mo tab shows another window now (%s): look again before typing", win.Name))
+			return "", false
 		}
 	}
-	writeJSON(w, view)
+	return pane, true
 }
 
 // screenView is a terminal's capture as the browser sees it: Text carries
@@ -261,7 +295,7 @@ func (s *Server) handleTerminalKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	paste := stripControl(req.Paste)
-	pane, ok := s.ownedTerminal(w, r)
+	pane, ok := s.inputPane(w, r)
 	if !ok {
 		return
 	}
@@ -300,7 +334,7 @@ func (s *Server) handleTerminalInput(w http.ResponseWriter, r *http.Request) {
 	// Control characters are keys, sent through /keys; typed as text, an
 	// escape sequence would act on the shell's line editor.
 	req.Text = strings.ReplaceAll(stripControl(req.Text), "\t", " ")
-	pane, ok := s.ownedTerminal(w, r)
+	pane, ok := s.inputPane(w, r)
 	if !ok {
 		return
 	}
@@ -339,7 +373,9 @@ func (s *Server) handleTerminalSize(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("size must be %d-%d columns by %d-%d rows", minTermCols, maxTermCols, minTermRows, maxTermRows))
 		return
 	}
-	if t.Visible {
+	// A terminal shown in tmux keeps its size, and so does a session's
+	// Claude pane in the mo tab: it shares its window with the sidebar.
+	if _, win := s.tuiPane(t); t.Visible || (win != nil && win.Away) {
 		writeJSON(w, map[string]bool{"resized": false})
 		return
 	}
@@ -351,7 +387,7 @@ func (s *Server) handleTerminalSize(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTerminalInterrupt(w http.ResponseWriter, r *http.Request) {
-	pane, ok := s.ownedTerminal(w, r)
+	pane, ok := s.inputPane(w, r)
 	if !ok {
 		return
 	}
@@ -398,10 +434,8 @@ func (s *Server) handleStartTUI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{})
 }
 
-// handleFrontTUI puts the TUI's window back in front of mo's session once
-// the browser followed a switch to a session's chat, so the next switch
-// shows up again. Only while no terminal is attached: an attached
-// terminal moved with the switch, as it does for someone at that terminal.
+// handleFrontTUI is the mo tab's "Back to mo": window 0 (the TUI) in front
+// of mo's session again, as a key at an attached terminal would.
 func (s *Server) handleFrontTUI(w http.ResponseWriter, r *http.Request) {
 	s.launchMu.Lock()
 	defer s.launchMu.Unlock()
@@ -410,7 +444,7 @@ func (s *Server) handleFrontTUI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
-	if win.Attached || !win.Away {
+	if !win.Away {
 		writeJSON(w, map[string]bool{"fronted": false})
 		return
 	}

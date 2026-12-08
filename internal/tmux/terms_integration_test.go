@@ -267,32 +267,40 @@ func TestIntegrationTUIPaneAndStart(t *testing.T) {
 	}
 }
 
-// ActiveWindow names the window in front of a session (never another
-// session's: "=" matches exactly), and SelectWindowIndex brings window 0
-// back in front.
+// ActiveWindow names the window in front of a session and its first pane
+// (never another session's: "=" matches exactly), and SelectWindowIndex
+// brings window 0 back in front.
 func TestIntegrationActiveWindowAndSelect(t *testing.T) {
 	c := newTestClient(t)
-	id0, index, attached, err := c.ActiveWindow("test")
-	if err != nil || !strings.HasPrefix(id0, "@") || index != 0 || attached {
-		t.Fatalf("ActiveWindow: %q %d %v %v", id0, index, attached, err)
+	w0, err := c.ActiveWindow("test")
+	if err != nil || !strings.HasPrefix(w0.ID, "@") || w0.Index != 0 || w0.Attached || !strings.HasPrefix(w0.Pane, "%") {
+		t.Fatalf("ActiveWindow: %+v %v", w0, err)
 	}
-	if _, err := c.NewWindowInSession("test", "/tmp"); err != nil {
+	first, err := c.NewWindowInSession("test", "/tmp")
+	if err != nil {
 		t.Fatalf("NewWindowInSession: %v", err)
+	}
+	// A second pane, like a Claude window's sidebar: the first stays the one.
+	if err := c.runTmux("split-window", "-d", "-t", "=test:1", "sleep 30"); err != nil {
+		t.Fatalf("split-window: %v", err)
+	}
+	if err := c.runTmux("rename-window", "-t", "=test:1", "proj"); err != nil {
+		t.Fatalf("rename-window: %v", err)
 	}
 	if err := c.runTmux("select-window", "-t", "=test:1"); err != nil {
 		t.Fatalf("select-window: %v", err)
 	}
-	id1, index, _, err := c.ActiveWindow("test")
-	if err != nil || id1 == id0 || index != 1 {
-		t.Fatalf("after selecting window 1: %q %d %v", id1, index, err)
+	w1, err := c.ActiveWindow("test")
+	if err != nil || w1.ID == w0.ID || w1.Index != 1 || w1.Name != "proj" || w1.Pane != first {
+		t.Fatalf("after selecting window 1: %+v %v (first pane %s)", w1, err, first)
 	}
 	if err := c.SelectWindowIndex("test", 0); err != nil {
 		t.Fatalf("SelectWindowIndex: %v", err)
 	}
-	if id, index, _, err := c.ActiveWindow("test"); err != nil || id != id0 || index != 0 {
-		t.Fatalf("after SelectWindowIndex: %q %d %v", id, index, err)
+	if w, err := c.ActiveWindow("test"); err != nil || w.ID != w0.ID || w.Index != 0 {
+		t.Fatalf("after SelectWindowIndex: %+v %v", w, err)
 	}
-	if _, _, _, err := c.ActiveWindow("tes"); err == nil {
+	if _, err := c.ActiveWindow("tes"); err == nil {
 		t.Fatal("ActiveWindow matched a session by prefix")
 	}
 }

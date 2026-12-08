@@ -258,25 +258,48 @@ func (c *Client) StartTUIWindow(session, argv string) error {
 	return nil
 }
 
-// ActiveWindow names the window in front of session: its id, its index,
-// and whether a client is attached to the session. Like TUIPane, the
-// answer must name the session: display-message falls back to the current
-// pane when its target doesn't resolve.
-func (c *Client) ActiveWindow(session string) (string, int, bool, error) {
-	out, err := c.tmuxCmd("display-message", "-p", "-t", SessionTarget(session), "#{session_name}\t#{window_id}\t#{window_index}\t#{session_attached}").CombinedOutput()
+// ActiveWindowInfo is the window in front of a session: its id, index,
+// name and first pane (for a Claude window, Claude's own: the sidebar is
+// .1), and whether a client is attached to the session.
+type ActiveWindowInfo struct {
+	ID       string
+	Index    int
+	Name     string
+	Pane     string
+	Attached bool
+}
+
+// ActiveWindow describes the window in front of session. The answer must
+// name the session: like display-message, the target is checked rather
+// than trusted (see TUIPane).
+func (c *Client) ActiveWindow(session string) (ActiveWindowInfo, error) {
+	const format = "#{session_name}\t#{window_id}\t#{window_index}\t#{session_attached}\t#{pane_index}\t#{pane_id}\t#{window_name}"
+	out, err := c.tmuxCmd("list-panes", "-t", SessionTarget(session), "-F", format).CombinedOutput()
 	if err != nil {
-		return "", 0, false, fmt.Errorf("display-message: %s", strings.TrimSpace(string(out)))
+		return ActiveWindowInfo{}, fmt.Errorf("list-panes: %s", strings.TrimSpace(string(out)))
 	}
-	f := strings.Split(strings.TrimRight(string(out), "\n"), "\t")
-	if len(f) != 4 || f[0] != session || !strings.HasPrefix(f[1], "@") {
-		return "", 0, false, fmt.Errorf("no session %s", session)
+	var info ActiveWindowInfo
+	first := -1
+	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		f := strings.SplitN(line, "\t", 7)
+		if len(f) != 7 || f[0] != session || !strings.HasPrefix(f[1], "@") || !strings.HasPrefix(f[5], "%") {
+			return ActiveWindowInfo{}, fmt.Errorf("no session %s", session)
+		}
+		index, err1 := strconv.Atoi(f[2])
+		pane, err2 := strconv.Atoi(f[4])
+		if err1 != nil || err2 != nil {
+			return ActiveWindowInfo{}, fmt.Errorf("unexpected list-panes line %q", line)
+		}
+		if first < 0 || pane < first {
+			n, _ := strconv.Atoi(f[3])
+			first = pane
+			info = ActiveWindowInfo{ID: f[1], Index: index, Name: f[6], Pane: f[5], Attached: n > 0}
+		}
 	}
-	index, err := strconv.Atoi(f[2])
-	if err != nil {
-		return "", 0, false, fmt.Errorf("window index %q", f[2])
+	if first < 0 {
+		return ActiveWindowInfo{}, fmt.Errorf("no session %s", session)
 	}
-	n, _ := strconv.Atoi(f[3])
-	return f[1], index, n > 0, nil
+	return info, nil
 }
 
 // SelectWindowIndex brings window index of session to the front.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -390,6 +391,7 @@ func TestHomeTerminalsListTUI(t *testing.T) {
 // The TUI is driven like any terminal: keys reach its pane.
 func TestTUIKeys(t *testing.T) {
 	srv, terms := tuiFixture(t, true)
+	terms.EXPECT().TUIWindow().Return(tuiInFront, nil)
 	gomock.InOrder(
 		terms.EXPECT().SendKeys("%1", []tmux.Key{{Text: "q"}}).Return(nil),
 		terms.EXPECT().Capture("%1").Return(tmux.Screen{Text: "bye"}, nil),
@@ -402,13 +404,15 @@ func TestTUIKeys(t *testing.T) {
 // While a terminal is attached to mo's session the TUI keeps its size (no
 // Resize expectation); detached, it's sized to the browser.
 func TestTUISize(t *testing.T) {
-	srv, _ := tuiFixture(t, true)
+	srv, terms := tuiFixture(t, true)
+	terms.EXPECT().TUIWindow().Return(tuiInFront, nil).AnyTimes()
 	rec := do(t, srv, http.MethodPost, "/api/home/terminals/1/size", `{"cols":50,"rows":30}`)
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"resized":false}` {
 		t.Errorf("attached: got %d %s", rec.Code, rec.Body)
 	}
 
-	srv, terms := tuiFixture(t, false)
+	srv, terms = tuiFixture(t, false)
+	terms.EXPECT().TUIWindow().Return(tuiInFront, nil)
 	terms.EXPECT().Resize("%1", 50, 30).Return(nil)
 	rec = do(t, srv, http.MethodPost, "/api/home/terminals/1/size", `{"cols":50,"rows":30}`)
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"resized":true}` {
@@ -447,27 +451,47 @@ func TestStartTUI(t *testing.T) {
 	}
 }
 
-// The TUI pane's output says which window of mo's session is in front, so
-// the browser can follow a switch the TUI made (it opens that window's
-// chat). See docs/reference.md "The mo TUI from the browser".
-func TestTUIOutputReportsActiveWindow(t *testing.T) {
-	srv, terms := tuiFixture(t, false)
-	terms.EXPECT().Capture("%1").Return(tmux.Screen{Text: "mo"}, nil)
-	terms.EXPECT().TUIWindow().Return(ops.TUIWindow{Active: "@5", Away: true}, nil)
-	rec := do(t, srv, http.MethodGet, "/api/home/terminals/1/output", "")
-	var got struct {
-		Text string `json:"text"`
-		TUI  *struct {
-			Active   string `json:"active"`
-			Away     bool   `json:"away"`
-			Attached bool   `json:"attached"`
-		} `json:"tui"`
-	}
+// The mo tab mirrors what a terminal attached to mo's session shows: the
+// TUI in window 0, or, after the TUI switched to a session's window, that
+// window's Claude pane (TUIWindow.Pane). See docs/reference.md "The mo TUI
+// from the browser".
+var (
+	tuiInFront = ops.TUIWindow{Active: "@0", Name: "mo"}
+	tuiAway    = ops.TUIWindow{Active: "@5", Name: "proj", Pane: "%7", Away: true}
+)
+
+type tuiOutput struct {
+	Text string         `json:"text"`
+	TUI  map[string]any `json:"tui"`
+}
+
+func readTUIOutput(t *testing.T, rec *httptest.ResponseRecorder) tuiOutput {
+	t.Helper()
+	var got tuiOutput
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v: %s", err, rec.Body)
 	}
-	if got.TUI == nil || got.TUI.Active != "@5" || !got.TUI.Away || got.TUI.Attached {
-		t.Errorf("tui = %+v (%s)", got.TUI, rec.Body)
+	return got
+}
+
+func TestTUIOutputShowsTheWindowInFront(t *testing.T) {
+	srv, terms := tuiFixture(t, false)
+	terms.EXPECT().TUIWindow().Return(tuiAway, nil)
+	terms.EXPECT().Capture("%7").Return(tmux.Screen{Text: "claude"}, nil)
+	got := readTUIOutput(t, do(t, srv, http.MethodGet, "/api/home/terminals/1/output", ""))
+	want := map[string]any{"active": "@5", "name": "proj", "away": true, "attached": false}
+	if got.Text != "claude" || !reflect.DeepEqual(got.TUI, want) {
+		t.Errorf("got %+v, want text claude and tui %v", got, want)
+	}
+}
+
+func TestTUIOutputInFront(t *testing.T) {
+	srv, terms := tuiFixture(t, false)
+	terms.EXPECT().TUIWindow().Return(tuiInFront, nil)
+	terms.EXPECT().Capture("%1").Return(tmux.Screen{Text: "mo"}, nil)
+	got := readTUIOutput(t, do(t, srv, http.MethodGet, "/api/home/terminals/1/output", ""))
+	if got.Text != "mo" || got.TUI["away"] != false {
+		t.Errorf("got %+v", got)
 	}
 }
 
@@ -481,20 +505,84 @@ func TestShellOutputHasNoTUIWindow(t *testing.T) {
 	}
 }
 
-// The output still comes when mo's window can't be read.
+// mo's window can't be read: the TUI's own pane, as before.
 func TestTUIOutputWithoutWindow(t *testing.T) {
 	srv, terms := tuiFixture(t, false)
-	terms.EXPECT().Capture("%1").Return(tmux.Screen{Text: "mo"}, nil)
 	terms.EXPECT().TUIWindow().Return(ops.TUIWindow{}, errors.New("no session"))
+	terms.EXPECT().Capture("%1").Return(tmux.Screen{Text: "mo"}, nil)
 	rec := do(t, srv, http.MethodGet, "/api/home/terminals/1/output", "")
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"tui"`) {
 		t.Errorf("got %d %s", rec.Code, rec.Body)
 	}
 }
 
-// POST /api/home/tui/front puts the TUI's window back in front after the
-// browser followed a switch, but only while no terminal is attached: an
-// attached terminal moved with the switch, like a terminal user's would.
+// Keys, a line and Ctrl-C go to the window the browser was showing
+// (?view=), and only while it's still the one in front.
+func TestTUIInputGoesToTheWindowInFront(t *testing.T) {
+	srv, terms := tuiFixture(t, false)
+	terms.EXPECT().TUIWindow().Return(tuiAway, nil).Times(3)
+	gomock.InOrder(
+		terms.EXPECT().SendKeys("%7", []tmux.Key{{Name: "Enter"}}).Return(nil),
+		terms.EXPECT().Capture("%7").Return(tmux.Screen{Text: "claude"}, nil),
+	)
+	terms.EXPECT().SendLine("%7", "yes").Return(nil)
+	terms.EXPECT().Interrupt("%7").Return(nil)
+	for _, c := range []struct{ path, body string }{
+		{"/api/home/terminals/1/keys?view=@5", `{"keys":[{"key":"Enter"}]}`},
+		{"/api/home/terminals/1/input?view=@5", `{"text":"yes"}`},
+		{"/api/home/terminals/1/interrupt?view=@5", ""},
+	} {
+		if rec := do(t, srv, http.MethodPost, c.path, c.body); rec.Code != http.StatusOK {
+			t.Errorf("%s: got %d %s", c.path, rec.Code, rec.Body)
+		}
+	}
+}
+
+// The window in front changed since the browser looked (someone at the
+// attached terminal switched, or the TUI did): nothing is typed.
+func TestTUIInputRefusedWhenTheWindowChanged(t *testing.T) {
+	for _, c := range []struct {
+		name, view string
+		win        ops.TUIWindow
+	}{
+		{"showing mo, now a session", "@0", tuiAway},
+		{"showing a session, now mo", "@5", tuiInFront},
+		{"another session", "@9", tuiAway},
+		{"no view while a session shows", "", tuiAway},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			srv, terms := tuiFixture(t, false)
+			terms.EXPECT().TUIWindow().Return(c.win, nil).Times(3)
+			q := ""
+			if c.view != "" {
+				q = "?view=" + c.view
+			}
+			for _, p := range []struct{ path, body string }{
+				{"/api/home/terminals/1/keys" + q, `{"keys":[{"key":"Enter"}]}`},
+				{"/api/home/terminals/1/input" + q, `{"text":"yes"}`},
+				{"/api/home/terminals/1/interrupt" + q, ""},
+			} {
+				if rec := do(t, srv, http.MethodPost, p.path, p.body); rec.Code != http.StatusConflict {
+					t.Errorf("%s: want 409, got %d %s", p.path, rec.Code, rec.Body)
+				}
+			}
+		})
+	}
+}
+
+// Claude's pane is never resized from the browser: it shares its window
+// with the sidebar, whose layout is mo's.
+func TestTUISizeWhileAway(t *testing.T) {
+	srv, terms := tuiFixture(t, false)
+	terms.EXPECT().TUIWindow().Return(tuiAway, nil)
+	rec := do(t, srv, http.MethodPost, "/api/home/terminals/1/size", `{"cols":50,"rows":30}`)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"resized":false}` {
+		t.Errorf("got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// "Back to mo": window 0 in front again, attached or not (it's what a key
+// at that terminal would do).
 func TestFrontTUI(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -502,9 +590,9 @@ func TestFrontTUI(t *testing.T) {
 		front bool
 		want  string
 	}{
-		{"detached, away", ops.TUIWindow{Active: "@5", Away: true}, true, `{"fronted":true}`},
-		{"detached, in front", ops.TUIWindow{Active: "@0"}, false, `{"fronted":false}`},
-		{"attached, away", ops.TUIWindow{Active: "@5", Away: true, Attached: true}, false, `{"fronted":false}`},
+		{"away", tuiAway, true, `{"fronted":true}`},
+		{"away, attached", ops.TUIWindow{Active: "@5", Pane: "%7", Away: true, Attached: true}, true, `{"fronted":true}`},
+		{"in front", tuiInFront, false, `{"fronted":false}`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, terms := termFixture(t)

@@ -231,9 +231,9 @@ type Terminals interface {
 	// its session), never a second copy; ErrTUIWindowBusy when window 0
 	// runs something other than mo or a shell.
 	StartTUI() error
-	// TUIWindow says which window of mo's session is in front, and
-	// whether a terminal is attached to it. FrontTUI selects window 0
-	// (the TUI) again.
+	// TUIWindow says which window of mo's session is in front (and the
+	// pane the mo tab shows for it), and whether a terminal is attached.
+	// FrontTUI selects window 0 (the TUI) again.
 	TUIWindow() (ops.TUIWindow, error)
 	FrontTUI() error
 	Close(paneID string) error
@@ -828,11 +828,11 @@ func (r realTerminals) ListHome() ([]ops.Terminal, error) {
 
 // TUIWindow reads mo's session's window in front.
 func (r realTerminals) TUIWindow() (ops.TUIWindow, error) {
-	id, index, attached, err := r.client.ActiveWindow(r.client.SessionName)
+	a, err := r.client.ActiveWindow(r.client.SessionName)
 	if err != nil {
 		return ops.TUIWindow{}, err
 	}
-	return ops.TUIWindow{Active: id, Away: index != 0, Attached: attached}, nil
+	return ops.TUIWindow{Active: a.ID, Name: a.Name, Pane: a.Pane, Away: a.Index != 0, Attached: a.Attached}, nil
 }
 
 // FrontTUI selects window 0 of mo's session.
