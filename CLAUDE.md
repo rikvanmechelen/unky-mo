@@ -14,6 +14,7 @@ make install   # Build and install to ~/go/bin/mo
 ./mo restart   # Restart the running TUI, its sidebars and mo web (like ctrl+alt+r) — run after `make install`
 ./mo hooks install  # Install status hooks into ~/.claude/settings.json (the TUI also does this on every start)
 ./mo calls [dir] [--base branch|head] [--format text|json|dot] [--fail-on removed-called,…]  # The change's call graph in the terminal
+./mo triggers key|log|sign <name>  # Pub/Sub triggers that start sessions in mo web (docs/plans/triggers.md)
 ./mo web devices list|revoke <id>  # Browsers logged in to mo web with the login form (per-device tokens)
 ./mo web       # Serve the web dashboard over HTTPS (the TUI auto-starts it in a detached `mo-web` tmux session)
 ```
@@ -43,6 +44,7 @@ make install   # Build and install to ~/go/bin/mo
 - **Unsafe web requests must come from the dashboard's own pages** (`csrf.go`), and with TLS off the `Host` must be the server's. `mo web` refuses a non-loopback address without a login (mo's own, or `[web] iap_audience`: IAP's signed header on every request). Scripts load only from `'self'`.
 - **The web is a full stand-in for the TUI, destructive actions included.** Mirror the TUI's confirm menus (409 + choices); don't restrict.
 - **`claude -p` for the scope check** runs with no tools, no MCP, no user settings, in a fresh temp dir, with the prompt on stdin.
+- **A trigger message names nothing that runs** (`internal/trigger`, docs/plans/triggers.md). Project, checkout, agent and permission mode come from `[[trigger]]`; `permission_mode` is `plan` or `default`, never a bypass. Messages are HMAC-signed with the trigger's key (state dir), dated, claimed once before acting, and their fields go into the prompt fenced as data, never into a shell command.
 - **Launcher core:** raise `CORE_RELEASE` in `hub-model.js` whenever a core file changes (`TestCoreReleaseTable`). Another machine's core is offered, never installed silently.
 
 ## Driving Claude Code's screen
@@ -78,6 +80,7 @@ Each line names the part and where its full description is.
 - **Permission and question banners, slash menus, mode and model chips** — the reference's "Slash commands" and "Slash-command menus" sections; `docs/plans/permission-answers.md`, `slash-menus.md`.
 - **Bash-call diffs** — the reference's `internal/bashsnap/` entry; `docs/plans/bash-diffs.md`.
 - **Push notifications** — `docs/plans/notifications.md`.
+- **Triggers (Pub/Sub events that start sessions)** — `docs/plans/triggers.md`; the reference's `internal/trigger/` entry.
 - **Behind a sign-in proxy (IAP), trusted proxies, the transcript stream's resume** — `docs/plans/pwa.md` "Behind a sign-in proxy".
 - **The review behind the security rules above** — `docs/plans/review-remediation.md`.
 

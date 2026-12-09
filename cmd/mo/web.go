@@ -80,6 +80,10 @@ func webCmd() *cobra.Command {
 				}
 			}
 
+			if deps.Triggers, deps.TriggerStore, err = loadTriggers(cfg); err != nil {
+				return err
+			}
+
 			credsPath := webCredentialsPath()
 			creds, err := web.LoadCredentials(credsPath)
 			if err != nil {
@@ -155,6 +159,10 @@ func webCmd() *cobra.Command {
 			webServer := web.NewServer(deps, refresh, cfg.TmuxSession)
 			if deps.Push != nil {
 				go webServer.RunNotifier(cmd.Context(), time.Second)
+			}
+			if len(deps.Triggers) > 0 {
+				go webServer.RunTriggers(cmd.Context())
+				fmt.Printf("mo web: %d trigger(s) pulling from Pub/Sub\n", len(deps.Triggers))
 			}
 			var handler http.Handler = webServer
 			authNote := "no auth"

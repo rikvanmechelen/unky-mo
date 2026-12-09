@@ -14,6 +14,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"github.com/rvanmech/unky-mo/internal/trigger"
 	"io"
 	"os"
 	"path/filepath"
@@ -37,7 +38,7 @@ import (
 	"github.com/rvanmech/unky-mo/internal/usage"
 )
 
-//go:generate mockgen -destination=mocks/mock_deps.go -package=mock_web github.com/rvanmech/unky-mo/internal/web StateReader,ProjectLister,WorktreeReader,PRClient,TicketSource,PromptSender,SessionHistory,SessionOps,GitFiles,ChangeAnalyzer,CallGrapher,ScopeChecker,Terminals,Shells,ClaudePane,Subagents,SlashCommands,PromptHistory,BashChanges,Restarter,Syncer
+//go:generate mockgen -destination=mocks/mock_deps.go -package=mock_web github.com/rvanmech/unky-mo/internal/web StateReader,ProjectLister,WorktreeReader,PRClient,TicketSource,PromptSender,SessionHistory,SessionOps,GitFiles,ChangeAnalyzer,CallGrapher,ScopeChecker,Terminals,Shells,ClaudePane,Subagents,SlashCommands,PromptHistory,BashChanges,Restarter,Syncer,TriggerSource
 
 // StateReader reads the shared state file written by the main TUI.
 type StateReader interface {
@@ -456,6 +457,10 @@ type Deps struct {
 	// with it; both nil without a login (no pairing then).
 	Login   *Credentials
 	Devices *DeviceStore
+	// Triggers are the configured [[trigger]]s, and TriggerStore their
+	// seen ids and log; RunTriggers does nothing without a store.
+	Triggers     []Trigger
+	TriggerStore *trigger.Store
 }
 
 // Restarter asks the running TUI to restart itself, every sidebar and this

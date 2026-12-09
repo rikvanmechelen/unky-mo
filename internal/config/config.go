@@ -26,6 +26,8 @@ type Config struct {
 	Agents        []AgentConfig     `toml:"agent"`
 	Web           WebConfig         `toml:"web"`
 	Sync          SyncConfig        `toml:"sync"`
+	// Triggers are outside events that start sessions (mo web pulls them).
+	Triggers []TriggerConfig `toml:"trigger,omitempty"`
 }
 
 // SyncConfig bounds what mo sync keeps in the sync repo: every push prunes

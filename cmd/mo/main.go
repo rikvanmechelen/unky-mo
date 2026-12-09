@@ -43,6 +43,7 @@ func main() {
 	rootCmd.AddCommand(callsCmd())
 	rootCmd.AddCommand(hooksCmd())
 	rootCmd.AddCommand(syncCmd())
+	rootCmd.AddCommand(triggersCmd())
 	rootCmd.AddCommand(jiraCmd())
 	rootCmd.AddCommand(agentsCmd())
 	rootCmd.AddCommand(teamsCmd())

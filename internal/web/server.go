@@ -215,6 +215,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/push/test", s.handlePushTest)
 	s.mux.HandleFunc("POST /api/push/presence", s.handlePushPresence)
 	s.mux.HandleFunc("POST /api/restart", s.handleRestart)
+	s.mux.HandleFunc("GET /api/triggers", s.handleTriggers)
 	s.mux.HandleFunc("GET /api/projects/{name}/sessions", s.handleProjectSessions)
 	s.mux.HandleFunc("POST /api/projects/{name}/sessions", s.handleLaunch)
 	s.mux.HandleFunc("POST /api/projects/{name}/cleanup", s.handleCleanup)
