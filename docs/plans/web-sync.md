@@ -173,7 +173,7 @@ Sync isn't set up on this machine.
 
 ## Remaining work
 
-Seven steps, each shippable alone, in this order: the first fixes a real risk in what's built, the next ones reuse one shared piece, the last ones need the earlier ones.
+Eight steps, each shippable alone. **Continuing a session on another machine is the main use case** (decided 2026-12-08), so after the groundwork (steps 1–3) it comes next, as step 4; the views that only show sync state follow. Pruning is **automatic** (decided the same day).
 
 ### Step 1: sync's git calls get a timeout (fixes what's built)
 
@@ -185,7 +185,7 @@ Seven steps, each shippable alone, in this order: the first fixes a real risk in
 
 ### Step 2: one status for the whole machine, `GET /api/sync`
 
-Steps 3–6 all need "every synced session, and where it stands here", not just one window's checkout. Build it once.
+Steps 4–7 all need "every synced session, and where it stands here", not just one window's checkout. Build it once.
 
 - **Mapping a sync name to a checkout here**, the TUI's rule (`autoSyncPull`'s `pathFor`): `project` → that project's path (`ProjectLister`), `project@branch` → the worktree on that branch (`WorktreeReader.ListBranches`). No checkout → `elsewhere`. Cached per project with the worktree list's existing TTL.
 - **`GET /api/sync[?fetch=1]`** → `{configured, checkedAt, fetchError, entries: [{name, project, branch, sessionId, title, host, pushedAt, state, here: bool, windowId?}]}`, newest push first. `state` adds `elsewhere` to the per-window states; `windowId` is set when the session is live in a window here (from the state file), so the browser can link straight to its chat. ETag'd: unchanged answers are a 304.
@@ -194,14 +194,67 @@ Steps 3–6 all need "every synced session, and where it stands here", not just 
 
 ### Step 3: resume from the chat page
 
-Needed by the Files panel's Pull ("pulled, now what?") and by step 5.
+Needed by the Files panel's Pull ("pulled, now what?") and by steps 4 and 6.
 
 - `POST /api/windows/{w}/sessions` takes `resume_id`, with the project launch's checks: the id's shape, the transcript must exist in the window's checkout (`History.TranscriptExists`), a session already live elsewhere is a 409 pointing at its window.
 - `startSession`, `chooseMode` and `chatURL` move from `app.js` to `common.js`, so the chat page gets the same busy-window menu (switch / park and resume / alongside) as the dashboard. `globals.test.js` guards the move.
 - The Files panel's other sessions get **Resume** once they're here (`current` or `ahead`, not live), and Pull turns into Resume after it succeeds.
 - Tests: the window launch with `resume_id` (shape → 400, not in the checkout → 404, live elsewhere → 409, busy window → the choices, success reaching `SessionOps` with the id), `syncOthers` offering Resume.
 
-### Step 4: the dashboard's Sessions table
+### Step 4: continue on another machine
+
+The everyday case: a conversation started on the laptop, continued on the GCP machine from the phone (or the other way round). Today that's: sync on one, find the session on the other, pull, resume. This makes it one action on each side, and the second side doesn't depend on the browser getting there.
+
+**On the machine you're leaving** (the chat view's Session sync section, and the project page's row menu):
+
+```
+SESSION SYNC                                checked 1m ago   Check now
+⇅ Synced · 2h ago                                          [Sync again]
+[Continue on gcp ▾]
+```
+
+- **Continue on…** lists the other machines the app knows (the launcher's list, `mo.hub`: names and aliases from the machine switcher), the one used last first. Machines that don't run sync can't be told apart from here; the target says so when it opens (below).
+- Picking one: a dialog with the one decision that matters:
+
+  ```
+  ┌──────────────────────────────────────────────┐
+  │ Continue "Fix login" on gcp?                 │
+  │ It's synced now and opens there.             │
+  │                                              │
+  │ [Cancel]  [Keep it running here]             │
+  │           [Stop it here and continue]        │
+  └──────────────────────────────────────────────┘
+  ```
+
+  Stopping here is the default: two copies running on two machines diverge, and the next sync of either one would be "changed since" on both sides. Keeping it running is for a read-only look on the other side.
+- Then: **push with a hand-off** (below), stop the session here if asked (the existing stop path), and **go to the target**: `/hub?machine=<id>&next=/continue?name=<sync name>&session=<id>`, through the launcher, which finds the machine's address (and its sign-in, for the GCP machine behind IAP) as for any machine switch. Inside the installed app's frame the page asks the shell instead (`mo-continue` message, like `mo-machines`), since the machine list lives in the shell's origin.
+
+**The hand-off is part of the synced session.** `SessionMeta` gains optional fields, ignored by older mo versions (unknown JSON fields):
+
+- `machine`: the pushing machine's id (`web.MachineID`, the one `hello` reports), so "from …" can use the machine's name from the launcher rather than the hostname.
+- `handoff_to` + `handoff_at`: the machine asked to continue it.
+
+A hand-off is cleared by the next push of that session (from anywhere), or when the target pulls it.
+
+**On the machine you're arriving at:**
+
+- **`/continue?name=…&session=…`**: a page (not an action: a GET never writes) that fetches the sync repo and shows what will happen, with one button:
+
+  ```
+  Continue "Fix login" from laptop
+  unky-mo · feat/login · synced 1 min ago
+  Checkout here: ~/workspace/unky-mo.worktrees/feat-login   (or: "a new worktree for feat/login")
+                                                   [Continue here]
+  ```
+
+  **Continue here** = `POST /api/sync/continue {name, sessionId}`: the server checks the entry is in its listing; finds the checkout (`GET /api/sync`'s mapping) or creates the worktree (fetching the branch when it's only on the remote, as the reviewer view does; a branch on neither machine's remote → 404 "the branch isn't on this machine's remote"); pulls the session (never over a newer local copy: 409 with "the copy here changed after it was pushed", and Open chat for the local one); resumes it through the existing launch path (`NoSwitch`, the busy-window 409s and their menu as usual); then opens its chat. Any failure after the worktree exists leaves it (with a message saying so) rather than removing work. `POST /api/sync/open` (step 6's Pull & open) is the same call without a hand-off.
+- **A hand-off waits for you even if the browser never got there**: the dashboard shows a banner above Sessions for hand-offs addressed to this machine: "laptop handed you **Fix login** · 3 min ago [Continue] [Dismiss]". Dismiss clears it here only (a local list of dismissed hand-offs; the synced session is untouched). The machine chip's badge and the step 7 overview's "Waiting for you" count them too.
+- **Sync not set up on the target**: the `/continue` page says so with the commands to run; nothing is lost, the session is in the repo.
+- **Push notification** (optional, later): the target machine can push a "laptop handed you Fix login" notification to its subscribed devices when a fetch finds a new hand-off for it, through the existing Web Push. Useful when you put the laptop away and pick up the phone.
+
+**Tests:** Go: the new meta fields round-trip and an older reader's JSON still parses; push with a hand-off, the hand-off cleared by a later push and by the target's pull, prune keeping a pending hand-off; `/api/sync/continue` (not listed → 404, checkout found vs worktree created, branch fetched or missing, `ErrLocalNewer` → 409, the launch's 409s passed through, success → window id); the dashboard banner's list (only hand-offs to this machine, dismissed ones out). Node: the machine list for "Continue on…" (this machine left out, last used first, aliases), the `mo-continue` frame message accepted only from the frame. Headless, with two scratch machines sharing one bare sync remote (as the launcher was tested): continue from A, land on B's `/continue`, resume; and the banner on B when the browser jump is skipped.
+
+### Step 5: the dashboard's Sessions table
 
 - A narrow **sync column** after Branch: the icon in its state colour, with the push's age ("2h"), from `GET /api/sync` matched on each row's `session_id`. Nothing for a session that was never synced, so the column stays quiet until sync is used.
 - Tapping it: **ahead** or never synced → push (`POST /api/sessions/{w}/sync`), with the button in its busy state; **current** → a small popover (pushed from where, when, "Sync again"); **behind** → the popover says to stop the session to pull, as the Files panel does.
@@ -209,31 +262,35 @@ Needed by the Files panel's Pull ("pulled, now what?") and by step 5.
 - On a phone the column shrinks to the icon.
 - Tests (Node): the column's cell for each state, matching rows by session id. Headless: the column, a push from it.
 
-### Step 5: the project page
+### Step 6: the project page
 
 - **Each checkout's sessions** get the sync icon in their state colour next to the title, for the live and recent rows (`GET /api/sync` filtered on the checkout's sync name, matched on session id), plus synced sessions that aren't in the recent list (older than its five, or pulled but never resumed) as extra rows: "⇅ Index the archive · gcp · 10m · newer than here [Pull]".
 - **Pull** on `behind`, **Resume** on anything here and not live.
 - **From other machines**: a group under the checkouts for `elsewhere` entries of this project, one row per session (several per branch now): "feat/search · Index the archive · gcp · 10m [Pull & open]".
-- **Pull & open** = `POST /api/sync/open {name, sessionId}`: the server checks the entry is in its listing and `elsewhere`; creates the worktree on that branch (fetching the branch first when it's only on the remote, as the reviewer view does; a branch on neither → 404 "the branch isn't on this machine's remote"); pulls into the new worktree; resumes there through the existing launch path (`NoSwitch`, busy-window 409s as usual). Any failure after the worktree exists leaves it (with a message saying so) rather than removing work.
+- **Pull & open** = `POST /api/sync/open` (built in step 4) for an `elsewhere` entry.
 - **Opening the project page pulls the sessions missing here**, the TUI's `autoSyncPull`: only ones with a checkout here and no local copy, never over an existing one. `POST /api/sync/fill {project}` (a POST: it writes transcripts), once per page open, rate-limited like a fetch.
 - Tests: Go for `/api/sync/open` (not listed → 404, not `elsewhere` → 409, branch only on the remote fetched, neither → 404, the pull before the launch, the launch's 409s passed through) and `/api/sync/fill` (only missing ones, only with a checkout, never over a local copy); Node for the row building; headless for the page.
 
-### Step 6: the "Synced sessions" overview
+### Step 7: the "Synced sessions" overview
 
 - A **Sync** link in the dashboard header, next to the machine chip and Devices, with a count badge for what's waiting (`behind` + `elsewhere`), from the same `GET /api/sync` the Sessions column polls.
 - It opens a dialog (a full page on a phone) grouped by what needs doing, as sketched under UI section 4: **Waiting for you**, **Not synced since they changed**, **Up to date**. Each row's action goes to the right place: Open chat (live here), Resume, Pull, Pull & open, Sync.
 - **Not set up**: the commands to run, nothing to click.
 - Tests: Node for the grouping and the count; headless for the dialog, its actions and the phone layout.
 
-### Step 7: removing and pruning
+### Step 8: removing and pruning
 
 Every pushed session now stays in the sync repo until someone removes it.
 
 - **`sync.Remove(name, sessionID)`**: `git rm` its directory (and the same session's legacy directory, if any), commit ("sync update", no names), push. Removing never touches local transcripts.
-- **CLI**: `mo sync remove <name> <session-id>`, and `mo sync prune [--keep N] [--older-than 30d] [--dry-run]` per checkout (default: keep the newest 10 per checkout, drop anything older than 90 days), printing what it removes.
+- **CLI**: `mo sync remove <name> <session-id>`, and `mo sync prune [--keep N] [--older-than 30d] [--dry-run]`, printing what it removes, for a clean-up by hand.
 - **Web**: **Remove from sync** on the overview's rows (and the project page's synced-only rows), behind a confirm ("removes it from the sync repo for every machine; the copy here stays"), same 409-and-choices shape as the web's other destructive actions.
-- **Automatic pruning: off by default.** `[sync] keep_per_checkout = N` in the config makes a push prune that checkout to its newest N. Deleting another machine's work as a side effect of a push is the kind of surprise that's better opted into (open question below).
-- Tests: `Remove` and prune on a real repo (the legacy directory too, the other checkouts untouched, `--dry-run` writing nothing), the web's confirm and 409, the config's auto-prune on push.
+- **Automatic pruning, on by default.** Every push prunes, in the same commit:
+  - the pushed session's checkout to its **newest 10** sessions (`[sync] keep_per_checkout`, 0 = keep all),
+  - and anything in the repo **older than 90 days** (`[sync] max_age_days`, 0 = never).
+  - **Never pruned:** the session being pushed, and a session with a pending hand-off (step 4) younger than the age limit: someone asked for it to be continued.
+  - The push's result says what it pruned ("synced; removed 2 old sessions"), so it's never silent: the TUI's status line, the CLI's output and the web's Sync result show it.
+- Tests: `Remove` and prune on a real repo (the legacy directory too, other checkouts untouched by the per-checkout limit, `--dry-run` writing nothing), auto-prune on push (the limit, the age, the pushed session and a pending hand-off kept, 0 turning each off), the web's confirm and 409.
 
 ### Order and size
 
@@ -242,12 +299,13 @@ Every pushed session now stays in the sync repo until someone removes it.
 | 1. Git timeouts | `internal/sync`, callers | small |
 | 2. `GET /api/sync` | `handlers_sync.go` | medium |
 | 3. Resume from chat | `handlers_launch.go`, `common.js`, `sync.js` | small |
-| 4. Sessions column | `app.js`, CSS | small |
-| 5. Project page | `handlers_sync.go`, `app.js` | large |
-| 6. Overview dialog | `app.js` (or `sync-overview.js`), CSS | medium |
-| 7. Remove and prune | `internal/sync`, `cmd/mo/sync.go`, web | medium |
+| 4. Continue on another machine | `internal/sync` (meta), `handlers_sync.go`, `sync.js`, a `/continue` page, the dashboard banner, `embed.js`/`hub.js` (`mo-continue`) | large |
+| 5. Sessions column | `app.js`, CSS | small |
+| 6. Project page | `handlers_sync.go`, `app.js` | medium (Pull & open comes from step 4) |
+| 7. Overview dialog | `app.js` (or `sync-overview.js`), CSS | medium |
+| 8. Remove and auto-prune | `internal/sync`, `cmd/mo/sync.go`, config, web | medium |
 
-Steps 1–3 are worth doing together; 4–7 can follow in any order after step 2.
+Steps 1–4 in order deliver the main use case. 5–8 can follow in any order; 8 should land soon after 4, since every hand-off adds sessions to the repo.
 
 ## Decisions
 
@@ -255,9 +313,10 @@ Steps 1–3 are worth doing together; 4–7 can follow in any order after step 2
 - **States, not timestamps.** The server decides `current`/`ahead`/`behind`/`elsewhere`; the browser draws them, in the same colours everywhere (green, amber, blue, grey).
 - **Auto-pull only fills gaps** (as the TUI does); replacing an existing local copy is always a click, and never the session running in that window.
 - **Removing from sync is always confirmed**, and never touches a local transcript.
+- **Pruning is automatic** (on every push: newest 10 per checkout, nothing older than 90 days, both configurable), never prunes the pushed session or a pending hand-off, and always says what it removed.
+- **Continuing on another machine is the main use case.** The hand-off is recorded in the synced session, so the target shows it even when the browser jump fails; stopping the session on the machine you leave is the default.
 
 ## Open questions
 
-- **Auto-prune default.** Off (as planned), or keep the newest 10 per checkout from the start? Off means the repo grows until someone runs `mo sync prune`; on means a push can quietly remove a session another machine pushed weeks ago.
-- **Push automatically?** E.g. when a session ends, or goes idle after a turn. Convenient for laptop → GCP hand-offs, but every turn becomes a `git push`. A per-machine setting (`[sync] auto_push = "on-end"`) after step 7.
-- **"Continue on <machine>".** With the Machines list in the launcher, a session could offer "Continue on gcp": push here, then open gcp's project page where it waits under "From other machines". After step 5.
+- **Push automatically?** E.g. when a session ends, or goes idle after a turn. With "Continue on…" covering the deliberate hand-off, this is only for keeping a copy safe. A per-machine setting (`[sync] auto_push = "on-end"`) after step 8, if still wanted.
+- **The phone as the go-between.** From the phone, the chat view of the laptop's session could offer "Continue on gcp" too (it's the same page, served by the laptop). That works as designed when the phone can reach both machines; on cellular only the GCP machine answers, so the push happens on the laptop only while the phone still reaches it. Worth a probe once step 4 is built.
