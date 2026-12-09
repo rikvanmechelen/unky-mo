@@ -1605,6 +1605,37 @@ button.file-row.graph-file:hover { background: var(--surface-2); }
   display: flex; flex-direction: column; gap: 2px;
 }
 .files-pane__foot:empty { display: none; }
+
+/* Session sync (sync.js), under the Files panel's foot. Colours by state:
+   green synced, yellow changed since the push, blue a newer copy elsewhere,
+   grey not synced. The same on the rail tab's mark. */
+.sync-panel { flex: none; padding: 12px 20px 16px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.45; color: var(--ink-2); display: flex; flex-direction: column; gap: 8px; }
+.sync-panel[hidden] { display: none; }
+.sync-panel__head { display: flex; align-items: baseline; gap: 8px; }
+.sync-panel__title { font-weight: 700; color: var(--ink); text-transform: uppercase; letter-spacing: 0.04em; font-size: 11px; }
+.sync-panel__checked { flex: 1; color: var(--ink-3); }
+.sync-panel__link { all: unset; cursor: pointer; border-bottom: 1px solid currentColor; color: var(--ink-2); }
+.sync-panel__link:disabled { cursor: default; opacity: 0.5; }
+.sync-panel__link:focus-visible, .sync-panel__btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.sync-panel__live, .sync-panel__other { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.sync-panel__mark { flex: none; display: flex; width: 20px; height: 20px; align-items: center; justify-content: center; color: var(--ink-3); }
+.sync-panel__text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sync-panel__state { font-weight: 700; color: var(--ink); }
+.sync-panel__name { color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-panel__meta { color: var(--ink-3); }
+.sync-panel__sub { margin-top: 4px; color: var(--ink-3); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+.sync-panel__btn { flex: none; font: inherit; font-weight: 700; padding: 4px 10px; cursor: pointer; background: var(--ink); color: var(--paper); border: 1px solid var(--ink); border-radius: 0; }
+.sync-panel__btn.is-quiet { background: transparent; color: var(--ink); }
+.sync-panel__btn:disabled { opacity: 0.5; cursor: default; }
+.sync-panel__note { margin: 0; color: var(--ink-3); }
+.sync-panel__error { margin: 0; color: var(--red); }
+.sync-icon { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.is-current > .sync-panel__mark, .rail-tab__sync.is-current { color: var(--green); }
+.is-ahead > .sync-panel__mark, .rail-tab__sync.is-ahead { color: var(--mode-auto); }
+.is-behind > .sync-panel__mark, .rail-tab__sync.is-behind, .rail-tab__sync.is-incoming { color: var(--blue); }
+.is-unsynced > .sync-panel__mark, .rail-tab__sync.is-unsynced { color: var(--ink-4); }
+.rail-tab__sync { display: flex; padding-top: 4px; }
+.rail-tab__sync[hidden] { display: none; }
 .files-pane__total { font-weight: 700; color: var(--ink); }
 
 /* The modal dialog shell, used by the subagent transcript dialog

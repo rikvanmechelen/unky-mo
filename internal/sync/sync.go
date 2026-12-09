@@ -2,6 +2,7 @@ package sync
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -212,7 +213,7 @@ func pullEntry(key Key, syncDir string, e entry, localProjectPath string) (*Sess
 	}
 	dstJSONL := filepath.Join(dstDir, meta.SessionID+".jsonl")
 	if localNewer(dstJSONL, meta.PushedAt) {
-		return nil, fmt.Errorf("the local copy of %s changed after it was pushed; not overwriting it", meta.SessionID)
+		return nil, fmt.Errorf("%s: %w", meta.SessionID, ErrLocalNewer)
 	}
 	if err := DecryptFile(key, filepath.Join(syncDir, e.dir, sessionFilename), dstJSONL, adSession(e.dir)); err != nil {
 		return nil, fmt.Errorf("decrypt session: %w", err)
@@ -682,6 +683,10 @@ func gitRun(dir string, args ...string) error {
 	}
 	return nil
 }
+
+// ErrLocalNewer: the local copy of a session changed after it was pushed,
+// so a pull would throw that work away. Never overwritten.
+var ErrLocalNewer = errors.New("the local copy changed after it was pushed; not overwriting it")
 
 // sessionIDRe is a Claude session id: it names a file, so nothing else.
 var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{7,63}$`)

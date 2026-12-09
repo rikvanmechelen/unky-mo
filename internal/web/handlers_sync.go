@@ -1,0 +1,239 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	gosync "sync"
+	"time"
+
+	moSync "github.com/rvanmech/unky-mo/internal/sync"
+	"github.com/rvanmech/unky-mo/internal/tmux"
+)
+
+// Session sync in the chat view (docs/plans/web-sync.md): the Sync section
+// at the bottom of the Files panel and the mark on its rail tab. Everything
+// is about the window's checkout: its sync name comes from the state row's
+// window name (tmux.SyncName, as the sidebar's), its path from the row.
+
+// syncFetchEvery: ?fetch=1 pulls the sync repo (a network call) at most
+// this often; in between, what's here is read.
+const syncFetchEvery = time.Minute
+
+// syncSlack: modification times within this of a push count as that push
+// (sync.localNewer's slack; a pull stamps the file with the push time).
+const syncSlack = time.Second
+
+// syncState runs one push, pull or fetch at a time (the sync repo is one
+// git checkout) and remembers when the remote was last checked.
+type syncState struct {
+	busy      gosync.Mutex
+	mu        gosync.Mutex
+	fetchedAt time.Time
+}
+
+type syncSessionView struct {
+	SessionID string    `json:"sessionId"`
+	Title     string    `json:"title"`
+	Host      string    `json:"host"`
+	PushedAt  time.Time `json:"pushedAt"`
+	// State: "current" (the pushed copy is what's here), "ahead" (changed
+	// here since the push), "behind" (another machine pushed a newer copy,
+	// or it isn't here yet).
+	State string `json:"state"`
+	Live  bool   `json:"live"` // the window's own session
+}
+
+type syncLiveView struct {
+	SessionID string     `json:"sessionId"`
+	State     string     `json:"state"` // a syncSessionView state, or "unsynced"
+	Host      string     `json:"host,omitempty"`
+	PushedAt  *time.Time `json:"pushedAt,omitempty"`
+}
+
+type syncView struct {
+	Configured bool              `json:"configured"`
+	Name       string            `json:"name"`
+	Live       *syncLiveView     `json:"live"`
+	Sessions   []syncSessionView `json:"sessions"`
+	CheckedAt  string            `json:"checkedAt"`
+	FetchError string            `json:"fetchError,omitempty"`
+}
+
+// syncEntryState compares a synced session with the copy here.
+func syncEntryState(m moSync.SessionMeta, local time.Time, here bool, host string) string {
+	switch {
+	case !here:
+		return "behind"
+	case local.After(m.PushedAt.Add(syncSlack)):
+		return "ahead"
+	case m.Hostname != host && local.Before(m.PushedAt.Add(-syncSlack)):
+		// Another machine pushed after the last change here.
+		return "behind"
+	}
+	return "current"
+}
+
+func (s *Server) handleSyncStatus(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil {
+		http.NotFound(w, r)
+		return
+	}
+	row, ok := s.windowRow(r.PathValue("windowID"))
+	if !ok || row.Path == "" {
+		writeError(w, http.StatusNotFound, fmt.Errorf("no window %s", r.PathValue("windowID")))
+		return
+	}
+	view := syncView{Name: tmux.SyncName(row.WindowName), Sessions: []syncSessionView{}}
+	if !s.deps.Sync.Configured() {
+		writeJSON(w, view)
+		return
+	}
+	view.Configured = true
+
+	fetch := false
+	if r.URL.Query().Get("fetch") == "1" {
+		s.sync.mu.Lock()
+		if time.Since(s.sync.fetchedAt) >= syncFetchEvery && s.sync.busy.TryLock() {
+			fetch = true
+			s.sync.fetchedAt = time.Now()
+		}
+		s.sync.mu.Unlock()
+	}
+	metas, err := s.deps.Sync.Sessions(fetch)
+	if fetch {
+		s.sync.busy.Unlock()
+	}
+	if err != nil {
+		if !fetch {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		view.FetchError = err.Error()
+		if metas, err = s.deps.Sync.Sessions(false); err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+	}
+	s.sync.mu.Lock()
+	if !s.sync.fetchedAt.IsZero() {
+		view.CheckedAt = s.sync.fetchedAt.UTC().Format(time.RFC3339)
+	}
+	s.sync.mu.Unlock()
+
+	host := s.deps.Sync.Hostname()
+	for _, m := range metas {
+		if m.ProjectName != view.Name {
+			continue
+		}
+		local, here := s.deps.Sync.Transcript(row.Path, m.SessionID)
+		view.Sessions = append(view.Sessions, syncSessionView{
+			SessionID: m.SessionID, Title: m.Title, Host: m.Hostname, PushedAt: m.PushedAt,
+			State: syncEntryState(m, local, here, host), Live: m.SessionID == row.SessionID && row.SessionID != "",
+		})
+	}
+	sort.SliceStable(view.Sessions, func(i, j int) bool { return view.Sessions[i].PushedAt.After(view.Sessions[j].PushedAt) })
+	if row.SessionID != "" {
+		view.Live = &syncLiveView{SessionID: row.SessionID, State: "unsynced"}
+		for _, v := range view.Sessions {
+			if v.Live {
+				at := v.PushedAt
+				view.Live = &syncLiveView{SessionID: v.SessionID, State: v.State, Host: v.Host, PushedAt: &at}
+			}
+		}
+	}
+	writeJSON(w, view)
+}
+
+// handleSyncPush pushes the window's live session (the sidebar's `s`).
+func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil {
+		http.NotFound(w, r)
+		return
+	}
+	row, ok := s.windowRow(r.PathValue("windowID"))
+	if !ok || row.Path == "" {
+		writeError(w, http.StatusNotFound, fmt.Errorf("no window %s", r.PathValue("windowID")))
+		return
+	}
+	if !s.deps.Sync.Configured() {
+		writeError(w, http.StatusConflict, fmt.Errorf("sync isn't set up on this machine: run mo sync init <repo>"))
+		return
+	}
+	if row.SessionID == "" {
+		writeError(w, http.StatusConflict, fmt.Errorf("no session in this window to sync"))
+		return
+	}
+	if !s.sync.busy.TryLock() {
+		writeError(w, http.StatusConflict, fmt.Errorf("a sync is running; try again in a moment"))
+		return
+	}
+	defer s.sync.busy.Unlock()
+	if err := s.deps.Sync.Push(tmux.SyncName(row.WindowName), row.Path, row.SessionID); err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, map[string]string{})
+}
+
+// handleSyncPull pulls one of the checkout's synced sessions here: only
+// one the listing has under the window's sync name.
+func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxSmallBody)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err))
+		return
+	}
+	row, ok := s.windowRow(r.PathValue("windowID"))
+	if !ok || row.Path == "" {
+		writeError(w, http.StatusNotFound, fmt.Errorf("no window %s", r.PathValue("windowID")))
+		return
+	}
+	if !s.deps.Sync.Configured() {
+		writeError(w, http.StatusConflict, fmt.Errorf("sync isn't set up on this machine"))
+		return
+	}
+	name := tmux.SyncName(row.WindowName)
+	metas, err := s.deps.Sync.Sessions(false)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	found := false
+	for _, m := range metas {
+		if m.ProjectName == name && m.SessionID == req.SessionID && req.SessionID != "" {
+			found = true
+		}
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, fmt.Errorf("no synced session %q for %s", req.SessionID, name))
+		return
+	}
+	if req.SessionID == row.SessionID {
+		writeError(w, http.StatusConflict, fmt.Errorf("this session is running here: stop it before pulling another machine's copy over it"))
+		return
+	}
+	if !s.sync.busy.TryLock() {
+		writeError(w, http.StatusConflict, fmt.Errorf("a sync is running; try again in a moment"))
+		return
+	}
+	defer s.sync.busy.Unlock()
+	if err := s.deps.Sync.Pull(name, req.SessionID, row.Path); err != nil {
+		code := http.StatusBadGateway
+		if errors.Is(err, moSync.ErrLocalNewer) {
+			code = http.StatusConflict
+		}
+		writeError(w, code, err)
+		return
+	}
+	writeJSON(w, map[string]string{})
+}

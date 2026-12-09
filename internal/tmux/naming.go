@@ -75,3 +75,17 @@ func NextAvailableOrdinal(existingNames []string, project, branch string) string
 		}
 	}
 }
+
+// SyncName is the name a window's checkout is synced under (mo sync): the
+// project, or "project@branch" for a worktree, without the window name's
+// title or sibling suffix. A name that doesn't parse is used as it is.
+func SyncName(windowName string) string {
+	project, branch, _, ok := ParseWindowName(windowName)
+	if !ok {
+		return windowName
+	}
+	if branch != "" {
+		return project + "@" + branch
+	}
+	return project
+}

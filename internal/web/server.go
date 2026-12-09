@@ -21,6 +21,9 @@ type Server struct {
 	cache       caches
 	transcripts *transcriptHub
 
+	// sync: one push, pull or fetch of the sync repo at a time.
+	sync syncState
+
 	// launchMu serializes session-mutating requests (launch, replace, stop).
 	launchMu sync.Mutex
 
@@ -178,6 +181,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/sessions/{windowID}/attachments/{id}", s.handleGetAttachment)
 	s.mux.HandleFunc("DELETE /api/sessions/{windowID}/attachments/{id}", s.handleDeleteAttachment)
 	s.mux.HandleFunc("DELETE /api/sessions/{windowID}", s.handleStopSession)
+	s.mux.HandleFunc("GET /api/sessions/{windowID}/sync", s.handleSyncStatus)
+	s.mux.HandleFunc("POST /api/sessions/{windowID}/sync", s.handleSyncPush)
+	s.mux.HandleFunc("POST /api/sessions/{windowID}/sync/pull", s.handleSyncPull)
 	s.mux.HandleFunc("GET /api/agents", s.handleAgents)
 	s.mux.HandleFunc("GET /api/boot", s.handleBoot)
 	s.mux.HandleFunc("GET /api/tls", s.handleTLSInfo)

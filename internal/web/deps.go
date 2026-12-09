@@ -31,12 +31,13 @@ import (
 	"github.com/rvanmech/unky-mo/internal/project"
 	"github.com/rvanmech/unky-mo/internal/review"
 	"github.com/rvanmech/unky-mo/internal/state"
+	moSync "github.com/rvanmech/unky-mo/internal/sync"
 	"github.com/rvanmech/unky-mo/internal/tickets"
 	"github.com/rvanmech/unky-mo/internal/tmux"
 	"github.com/rvanmech/unky-mo/internal/usage"
 )
 
-//go:generate mockgen -destination=mocks/mock_deps.go -package=mock_web github.com/rvanmech/unky-mo/internal/web StateReader,ProjectLister,WorktreeReader,PRClient,TicketSource,PromptSender,SessionHistory,SessionOps,GitFiles,ChangeAnalyzer,CallGrapher,ScopeChecker,Terminals,Shells,ClaudePane,Subagents,SlashCommands,PromptHistory,BashChanges,Restarter
+//go:generate mockgen -destination=mocks/mock_deps.go -package=mock_web github.com/rvanmech/unky-mo/internal/web StateReader,ProjectLister,WorktreeReader,PRClient,TicketSource,PromptSender,SessionHistory,SessionOps,GitFiles,ChangeAnalyzer,CallGrapher,ScopeChecker,Terminals,Shells,ClaudePane,Subagents,SlashCommands,PromptHistory,BashChanges,Restarter,Syncer
 
 // StateReader reads the shared state file written by the main TUI.
 type StateReader interface {
@@ -239,6 +240,62 @@ type Terminals interface {
 	Close(paneID string) error
 }
 
+// Syncer is session sync (mo sync, internal/sync) for the chat view's
+// Sync section: the sessions in the sync repo, pushing one, pulling one.
+// Names, paths and session ids always come from the state row or from
+// Sessions' own listing, never from the request.
+type Syncer interface {
+	// Configured: this machine has a sync repo and a key.
+	Configured() bool
+	// Sessions lists the sync repo's sessions; fetch pulls the repo first
+	// (a network call).
+	Sessions(fetch bool) ([]moSync.SessionMeta, error)
+	Push(syncName, checkoutPath, sessionID string) error
+	// Pull fetches one listed session into checkoutPath's transcripts;
+	// moSync.ErrLocalNewer when the copy here changed after the push.
+	Pull(syncName, sessionID, checkoutPath string) error
+	// Transcript is the modification time of the local copy of a session
+	// of checkoutPath, if there is one.
+	Transcript(checkoutPath, sessionID string) (time.Time, bool)
+	Hostname() string
+}
+
+type realSyncer struct{ dir string }
+
+// NewSyncer is the Syncer over the default sync repo.
+func NewSyncer() Syncer { return realSyncer{dir: moSync.DefaultSyncDir()} }
+
+func (r realSyncer) Configured() bool { return moSync.IsConfigured(r.dir) }
+
+func (r realSyncer) Sessions(fetch bool) ([]moSync.SessionMeta, error) {
+	if fetch {
+		return moSync.List(r.dir)
+	}
+	return moSync.ListLocal(r.dir)
+}
+
+func (r realSyncer) Push(syncName, checkoutPath, sessionID string) error {
+	return moSync.Push(syncName, checkoutPath, r.dir, sessionID)
+}
+
+func (r realSyncer) Pull(syncName, sessionID, checkoutPath string) error {
+	_, err := moSync.PullSession(r.dir, syncName, sessionID, checkoutPath)
+	return err
+}
+
+func (r realSyncer) Transcript(checkoutPath, sessionID string) (time.Time, bool) {
+	info, err := os.Stat(filepath.Join(claude.ProjectsDirForPath(checkoutPath), sessionID+".jsonl"))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return info.ModTime(), true
+}
+
+func (r realSyncer) Hostname() string {
+	h, _ := os.Hostname()
+	return h
+}
+
 // Shells lists Claude's running Bash-tool shells for a session and reads
 // their output files (the sidebar's "Shells" section). Handlers only Tail
 // an OutputFile that List returned for the requested session.
@@ -336,6 +393,8 @@ type Deps struct {
 	// BashDiffs shows what each Bash call changed; nil when snapshots are off.
 	BashDiffs BashChanges
 	Restarter Restarter
+	// Sync: the chat view's Sync section (nil: hidden, the routes 404).
+	Sync Syncer
 	// Attachments holds files uploaded from the composer until the prompt
 	// that references them is sent.
 	Attachments *AttachmentStore

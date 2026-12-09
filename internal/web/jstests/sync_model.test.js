@@ -1,0 +1,59 @@
+// Tests for static/sync.js's pure parts: the chat view's Sync section and
+// the mark on the Files rail tab (docs/plans/web-sync.md).
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { syncRail, syncHeadline, syncOthers, syncAge } = require("../static/sync.js");
+
+const NOW = Date.parse("2026-12-08T12:00:00Z");
+const at = (mins) => new Date(NOW - mins * 60000).toISOString();
+const view = (live, sessions = []) => ({ configured: true, name: "unky-mo@feat/login", live, sessions, checkedAt: at(2) });
+
+test("syncAge", () => {
+  assert.equal(syncAge(at(0.2), NOW), "just now");
+  assert.equal(syncAge(at(5), NOW), "5m ago");
+  assert.equal(syncAge(at(150), NOW), "2h ago");
+  assert.equal(syncAge(at(60 * 24 * 3), NOW), "3d ago");
+  assert.equal(syncAge("", NOW), "");
+});
+
+test("syncRail: the live session's state, colour-coded", () => {
+  assert.equal(syncRail(null), null);
+  assert.equal(syncRail({ configured: false }), null);
+  assert.equal(syncRail(view(null)), null, "no session in the window: no mark");
+  assert.deepEqual(syncRail(view({ sessionId: "s", state: "current", host: "laptop", pushedAt: at(120) })), { state: "current", title: "Synced" });
+  assert.deepEqual(syncRail(view({ sessionId: "s", state: "ahead" })), { state: "ahead", title: "Changed since it was synced" });
+  assert.deepEqual(syncRail(view({ sessionId: "s", state: "behind", host: "gcp" })), { state: "behind", title: "A newer copy is in the sync repo" });
+  assert.deepEqual(syncRail(view({ sessionId: "s", state: "unsynced" })), { state: "unsynced", title: "Not synced" });
+});
+
+test("syncRail: another session waiting to be pulled shows unless this one needs a push", () => {
+  const waiting = [{ sessionId: "o", state: "behind", live: false }];
+  assert.equal(syncRail(view({ sessionId: "s", state: "current" }, waiting)).state, "incoming");
+  assert.equal(syncRail(view({ sessionId: "s", state: "unsynced" }, waiting)).state, "incoming");
+  assert.equal(syncRail(view({ sessionId: "s", state: "ahead" }, waiting)).state, "ahead");
+});
+
+test("syncHeadline says where this session stands and what to do", () => {
+  assert.deepEqual(syncHeadline(view({ sessionId: "s", state: "unsynced" }), NOW),
+    { state: "unsynced", text: "Not synced yet", detail: "", action: "push", label: "Sync" });
+  assert.deepEqual(syncHeadline(view({ sessionId: "s", state: "current", host: "laptop", pushedAt: at(120) }), NOW),
+    { state: "current", text: "Synced", detail: "from laptop · 2h ago", action: "push", label: "Sync again" });
+  assert.deepEqual(syncHeadline(view({ sessionId: "s", state: "ahead", host: "laptop", pushedAt: at(120) }), NOW),
+    { state: "ahead", text: "Changed since it was synced", detail: "last synced from laptop · 2h ago", action: "push", label: "Sync" });
+  // Newer elsewhere, but it's running here: no pull (the server refuses it too).
+  assert.deepEqual(syncHeadline(view({ sessionId: "s", state: "behind", host: "gcp", pushedAt: at(10) }), NOW),
+    { state: "behind", text: "A newer copy is in the sync repo", detail: "from gcp · 10m ago · stop this session to pull it", action: null, label: "" });
+  assert.equal(syncHeadline(view(null), NOW).text, "No session in this window");
+});
+
+test("syncOthers: the checkout's other synced sessions, with Pull for the ones newer elsewhere", () => {
+  const rows = syncOthers(view({ sessionId: "s", state: "current" }, [
+    { sessionId: "s", title: "This one", host: "laptop", pushedAt: at(1), state: "current", live: true },
+    { sessionId: "o", title: "Index the archive", host: "gcp", pushedAt: at(10), state: "behind", live: false },
+    { sessionId: "p", title: "", host: "laptop", pushedAt: at(60 * 24), state: "current", live: false },
+  ]), NOW);
+  assert.deepEqual(rows, [
+    { sessionId: "o", title: "Index the archive", meta: "gcp · 10m ago", state: "behind", action: "pull" },
+    { sessionId: "p", title: "Untitled session", meta: "laptop · 1d ago", state: "current", action: null },
+  ]);
+});

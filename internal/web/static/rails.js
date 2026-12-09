@@ -53,12 +53,15 @@ function createRails(shell) {
 
   const navMarks = el("span", { class: "rail-tab__marks" });
   const countEl = el("span", { class: "rail-tab__count" });
+  // The chat view's session sync state (sync.js), under the Files count.
+  const syncEl = el("span", { class: "rail-tab__sync", hidden: "" });
   const tabs = {
     nav: el("button", { class: "rail-tab rail-tab--left", type: "button" }, [chevron(), navMarks]),
     files: el("button", { class: "rail-tab rail-tab--right", type: "button" }, [
       chevron(),
       el("span", { class: "rail-tab__lines", "aria-hidden": "true" }, [el("span"), el("span"), el("span")]),
       countEl,
+      syncEl,
     ]),
   };
   for (const [rail, tab] of Object.entries(tabs)) {
@@ -242,6 +245,14 @@ function createRails(shell) {
       }));
     },
     setCount(n) { countEl.textContent = n == null ? "" : String(n); },
+    // setSync shows the sync mark ({state, title} from syncRail, drawn
+    // with icon), or hides it (null).
+    setSync(mark, icon) {
+      syncEl.hidden = !mark;
+      syncEl.className = "rail-tab__sync" + (mark ? ` is-${mark.state}` : "");
+      syncEl.title = mark ? `Sync: ${mark.title}` : "";
+      if (mark && icon) syncEl.replaceChildren(icon);
+    },
     // closeOverlay closes an open overlay rail (or only the given one),
     // e.g. once a file opens behind it.
     closeOverlay,

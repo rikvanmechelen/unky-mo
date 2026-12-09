@@ -210,14 +210,7 @@ func (m *Model) refreshSyncStatus() {
 // window name, stripping any suffix (session title or sibling ordinal).
 // For worktree windows ("project@branch [title]") returns "project@branch".
 func (m Model) syncProjectName() string {
-	project, branch, _, ok := ttmux.ParseWindowName(m.windowName)
-	if !ok {
-		return m.windowName
-	}
-	if branch != "" {
-		return project + "@" + branch
-	}
-	return project
+	return ttmux.SyncName(m.windowName)
 }
 
 func (m Model) selectedItem() *SidebarItem {

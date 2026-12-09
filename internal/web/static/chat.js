@@ -1687,6 +1687,9 @@ function main() {
   overview.selection.subscribe((what) => { if (what === "select" && overview.selection.current()) rails.closeOverlay("files"); });
   createInspector(inspectorEl, overview);
   const reviewQueue = createReviewQueue(overview);
+  const syncPanel = createSyncPanel(document.getElementById("sync-panel"), {
+    onRail: (mark) => rails.setSync(mark, mark ? syncIcon() : null),
+  });
   const filesPane = createFilesPane(filesEl, {
     onCount: rails.setCount,
     // On a phone the Files panel is an overlay: opening something closes it.
@@ -2435,6 +2438,7 @@ function main() {
     filesEl.hidden = !id;
     shell.classList.toggle("has-files", !!id);
     filesPane.setWindow(id);
+    syncPanel.setWindow(id);
     drawer.setWindow(id);
     spinner.setWindow(id);
     modeChip.setWindow(id);
@@ -2564,6 +2568,7 @@ function main() {
       setBadge(p ? status : waitingToStart ? "starting" : "none");
       filesPane.setAvailable(!!p, waitingToStart ? "Starting…" : "No live session.");
       drawer.setAvailable(!!row);
+      syncPanel.setAvailable(!!row);
       subagents.setAvailable(!!p);
       editor.setAvailable(!!p);
       overview.setAvailable(!!p);

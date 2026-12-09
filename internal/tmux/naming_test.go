@@ -94,3 +94,19 @@ func TestNextAvailableOrdinal(t *testing.T) {
 		}
 	}
 }
+
+// SyncName drops the title and the sibling suffix: every window of a
+// checkout syncs under the same name.
+func TestSyncName(t *testing.T) {
+	for in, want := range map[string]string{
+		"unky-mo":                     "unky-mo",
+		"unky-mo [Fix login]":         "unky-mo",
+		"unky-mo@feat/login":          "unky-mo@feat/login",
+		"unky-mo@feat/login [Fix it]": "unky-mo@feat/login",
+		"":                            "",
+	} {
+		if got := SyncName(in); got != want {
+			t.Errorf("SyncName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
