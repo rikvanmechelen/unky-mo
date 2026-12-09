@@ -294,9 +294,9 @@ func readSyncAll(t *testing.T, srv *Server, path string) syncAllBody {
 func TestSyncAllMapsCheckouts(t *testing.T) {
 	srv, sy := syncAllFixture(t)
 	sy.EXPECT().Sessions(false).Return([]moSync.SessionMeta{
-		meta("main-1", "unky-mo", "laptop", syncPushedAt),              // the main checkout
+		meta("main-1", "unky-mo", "laptop", syncPushedAt),                                            // the main checkout
 		meta("aaaaaaaa-1111-0000-0000-000000000001", "unky-mo@feat/login", "laptop", syncPushedAt),   // the worktree, live in @7
-		meta("old-1", "unky-mo@feat/old", "gcp", syncPushedAt),         // a branch with no checkout here
+		meta("old-1", "unky-mo@feat/old", "gcp", syncPushedAt),                                       // a branch with no checkout here
 		meta("ffffffff-0000-0000-0000-000000000006", "elsewhere-proj@x", "gcp", syncPushedAt.Add(1)), // a project not on this machine
 	}, nil)
 	sy.EXPECT().Transcript("/ws/unky-mo", "main-1").Return(syncPushedAt.Add(-time.Hour), true)
@@ -307,9 +307,9 @@ func TestSyncAllMapsCheckouts(t *testing.T) {
 		got[e.SessionID] = fmt.Sprintf("%s here=%v win=%s %s|%s", e.State, e.Here, e.WindowID, e.Project, e.Branch)
 	}
 	want := map[string]string{
-		"main-1": "current here=true win= unky-mo|",
+		"main-1":                               "current here=true win= unky-mo|",
 		"aaaaaaaa-1111-0000-0000-000000000001": "ahead here=true win=@7 unky-mo|feat/login",
-		"old-1":  "elsewhere here=false win= unky-mo|feat/old",
+		"old-1":                                "elsewhere here=false win= unky-mo|feat/old",
 		"ffffffff-0000-0000-0000-000000000006": "elsewhere here=false win= elsewhere-proj|x",
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {

@@ -236,9 +236,24 @@ function renderSessions(projects) {
 // ── Projects ──────────────────────────────────────────────────
 // renderCheckouts lists each checkout (main + worktrees) with the sessions
 // live there and recent ones to resume — the TUI's project detail rows.
+// syncMark is a session row's sync icon, in its state's colour.
+function syncMark(state) {
+  if (!state) return null;
+  const titles = { current: "Synced", ahead: "Changed since it was synced", behind: "A newer copy is in the sync repo" };
+  return el("span", { class: `session-sync is-${state} checkout-session__sync`, title: titles[state] || "Synced" }, [syncIcon()]);
+}
+
 function renderCheckouts(projectName, checkouts, reload) {
   const list = el("div", { class: "checkout-list" });
   for (const c of checkouts || []) {
+    const cs = checkoutSync(syncView, projectName, {
+      branch: c.branch, isMain: c.is_main,
+      listed: [...c.live.map((l) => l.session_id), ...c.recent.map((r) => r.session_id)],
+    }, Date.now());
+    const titleWithMark = (id, text, extra) => el("span", { class: "checkout-session__title", ...extra }, [
+      ...(cs.marks[id] ? [syncMark(cs.marks[id])] : []),
+      document.createTextNode(text),
+    ]);
     const picker = agentPicker();
     const tag = c.is_main
       ? el("span", { class: "branch-tag branch-tag--main", text: "Main checkout" })
@@ -250,7 +265,7 @@ function renderCheckouts(projectName, checkouts, reload) {
     const rows = [];
     for (const l of c.live) {
       rows.push(el("div", { class: "checkout-session" }, [
-        el("span", { class: "checkout-session__title", text: l.window_name }),
+        titleWithMark(l.session_id, l.window_name),
         el("span", { class: "checkout-session__meta", text: (STATUS[l.status] || STATUS.none).label }),
         el("span", { class: "checkout-session__actions" }, [
           el("a", { href: chatURL(l.window_id), text: "Open chat" }),
@@ -272,7 +287,7 @@ function renderCheckouts(projectName, checkouts, reload) {
       resumeBtn.addEventListener("click", () =>
         startSession(projectName, { branch: c.branch, resume_id: r.session_id, agent: picker ? picker.value : "" }, resumeBtn));
       rows.push(el("div", { class: "checkout-session is-recent" }, [
-        el("span", { class: "checkout-session__title", text: r.title, title: r.summary || "" }),
+        titleWithMark(r.session_id, r.title, { title: r.summary || "" }),
         el("span", { class: "checkout-session__meta", text: relativeTime(r.last_active) }),
         el("span", { class: "checkout-session__actions" }, [
           ...(r.live ? [] : [el("button", {
@@ -281,6 +296,31 @@ function renderCheckouts(projectName, checkouts, reload) {
           })]),
           resumeBtn,
         ]),
+      ]));
+    }
+    // The checkout's other synced sessions: older than the recent list, or
+    // pulled from another machine and not resumed yet.
+    for (const x of cs.extra) {
+      const action = x.action === "pull"
+        ? el("button", { class: "link-btn", type: "button", text: "Pull", title: "Get the newer copy from the sync repo" })
+        : x.action === "resume" ? el("button", { class: "link-btn", type: "button", text: "Resume" }) : null;
+      if (action && x.action === "pull") {
+        action.addEventListener("click", async () => {
+          action.disabled = true;
+          const { res, data } = await postJSON("/api/sync/pull", { name: x.name, sessionId: x.sessionId });
+          if (!res.ok) showError("Couldn't pull", data, res);
+          await pollSync();
+          reload();
+        });
+      }
+      if (action && x.action === "resume") {
+        action.addEventListener("click", () =>
+          startSession(projectName, { branch: c.branch, resume_id: x.sessionId, agent: picker ? picker.value : "" }, action));
+      }
+      rows.push(el("div", { class: "checkout-session is-recent is-synced" }, [
+        el("span", { class: "checkout-session__title" }, [syncMark(x.state), document.createTextNode(x.title)]),
+        el("span", { class: "checkout-session__meta", text: x.meta }),
+        el("span", { class: "checkout-session__actions" }, action ? [action] : []),
       ]));
     }
     if (rows.length === 0) rows.push(el("div", { class: "empty-note", text: "No sessions yet." }));
@@ -386,6 +426,11 @@ function renderProjects(projects) {
 
     const loadDetail = async () => {
       const enc = encodeURIComponent(name);
+      // Like the TUI's project detail: sessions synced from another machine
+      // with a checkout here but no copy yet are pulled first (never over a
+      // copy), and the sync state is read fresh.
+      await postJSON("/api/sync/fill", { project: name }).catch(() => {});
+      await pollSync();
       const [checkouts, branches, prs] = await Promise.all([
         fetchJSON(`/api/projects/${enc}/sessions`).catch(() => []),
         fetchJSON(`/api/projects/${enc}/worktrees`).catch(() => []),
@@ -397,6 +442,21 @@ function renderProjects(projects) {
         el("div", { class: "project__sub-heading", text: "Sessions" }),
         renderCheckouts(name, checkouts, loadDetail),
       ]));
+      const away = elsewhereRows(syncView, name, Date.now());
+      if (away.length) {
+        detail.appendChild(el("div", { class: "project__block" }, [
+          el("div", { class: "project__sub-heading", text: "From other machines" }),
+          el("div", { class: "checkout-list" }, away.map((x) => {
+            const open = el("button", { class: "btn btn--primary btn--small", type: "button", text: "Pull & open", title: `Make a worktree for ${x.branch}, pull the session into it and resume it` });
+            open.addEventListener("click", () => startSession(null, { name: x.name, sessionId: x.sessionId }, open, { url: "/api/sync/continue" }));
+            return el("div", { class: "checkout-session is-synced" }, [
+              el("span", { class: "checkout-session__title" }, [syncMark("behind"), document.createTextNode(`${x.branch} · ${x.title}`)]),
+              el("span", { class: "checkout-session__meta", text: x.meta }),
+              el("span", { class: "checkout-session__actions" }, [open]),
+            ]);
+          })),
+        ]));
+      }
       detail.appendChild(el("div", { class: "project__block" }, [
         el("div", { class: "project__sub-heading", text: "New worktree" }),
         renderWorktreeStarter(name, branches),

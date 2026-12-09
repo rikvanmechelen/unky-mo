@@ -273,7 +273,7 @@ A hand-off is cleared by the next push of that session (from anywhere), or when 
 - **From other machines**: a group under the checkouts for `elsewhere` entries of this project, one row per session (several per branch now): "feat/search · Index the archive · gcp · 10m [Pull & open]".
 - **Pull & open** = `POST /api/sync/open` (built in step 4) for an `elsewhere` entry.
 - **Opening the project page pulls the sessions missing here**, the TUI's `autoSyncPull`: only ones with a checkout here and no local copy, never over an existing one. `POST /api/sync/fill {project}` (a POST: it writes transcripts), once per page open, rate-limited like a fetch.
-- Tests: Go for `/api/sync/open` (not listed → 404, not `elsewhere` → 409, branch only on the remote fetched, neither → 404, the pull before the launch, the launch's 409s passed through) and `/api/sync/fill` (only missing ones, only with a checkout, never over a local copy); Node for the row building; headless for the page.
+- **Built.** Pull & open is `POST /api/sync/continue` (step 4's "Continue here"; no separate `/open`); Pull on the page is `POST /api/sync/pull` (any listed session with a checkout here, never a running one, never over a newer copy); the fill is `POST /api/sync/fill`, once a minute per project. Tests: `TestSyncPullAny`, `TestSyncPullAnyRefusesALiveSession`, `TestSyncFill` (only missing copies with a checkout here, once a minute); Node: `checkoutSync`, `elsewhereRows`. Headless on the second scratch machine: opening the project pulled the session it lacked, every synced row got its mark; the "From other machines" block drawn from an added entry.
 
 ### Step 7: the "Synced sessions" overview
 

@@ -111,3 +111,38 @@ test("syncCell: the icon, a short age and what a tap does", () => {
   assert.deepEqual(syncCell({ state: "behind", host: "gcp", pushedAt: at(0.1) }, true, NOW),
     { state: "behind", label: "now", title: "A newer copy from gcp is in the sync repo (just now): stop this session to pull it", action: "details" });
 });
+
+// ── The project page (step 6) ─────────────────────────────────────────
+const { checkoutSync, elsewhereRows } = require("../static/sync.js");
+
+const projView = { configured: true, entries: [
+  { name: "unky-mo", project: "unky-mo", branch: "", sessionId: "m1", title: "Main one", host: "gcp", pushedAt: at(10), state: "behind", here: true },
+  { name: "unky-mo", project: "unky-mo", branch: "", sessionId: "m2", title: "Recent", host: "laptop", pushedAt: at(60), state: "current", here: true },
+  { name: "unky-mo@feat/login", project: "unky-mo", branch: "feat/login", sessionId: "w1", title: "Login", host: "laptop", pushedAt: at(5), state: "ahead", here: true, windowId: "@7" },
+  { name: "unky-mo@feat/search", project: "unky-mo", branch: "feat/search", sessionId: "e1", title: "Search", host: "gcp", pushedAt: at(3), state: "elsewhere", here: false },
+  { name: "other", project: "other", branch: "", sessionId: "x1", title: "X", host: "gcp", pushedAt: at(1), state: "elsewhere", here: false },
+] };
+
+test("checkoutSync: marks for listed sessions, extra rows for the checkout's other synced ones", () => {
+  const main = checkoutSync(projView, "unky-mo", { branch: "main", isMain: true, listed: ["m2"] }, NOW);
+  assert.deepEqual(main.marks, { m1: "behind", m2: "current" });
+  assert.deepEqual(main.extra, [
+    { sessionId: "m1", name: "unky-mo", title: "Main one", meta: "gcp · 10m ago · newer than here", state: "behind", action: "pull" },
+  ]);
+  const wt = checkoutSync(projView, "unky-mo", { branch: "feat/login", isMain: false, listed: ["w1"] }, NOW);
+  assert.deepEqual(wt.marks, { w1: "ahead" });
+  assert.deepEqual(wt.extra, []);
+  assert.deepEqual(checkoutSync(null, "unky-mo", { branch: "main", isMain: true, listed: [] }, NOW), { marks: {}, extra: [] });
+});
+
+test("checkoutSync: an extra row that's here (not live) can be resumed", () => {
+  const v = { configured: true, entries: [{ name: "unky-mo", project: "unky-mo", branch: "", sessionId: "old", title: "Old", host: "laptop", pushedAt: at(600), state: "current", here: true }] };
+  assert.equal(checkoutSync(v, "unky-mo", { branch: "main", isMain: true, listed: [] }, NOW).extra[0].action, "resume");
+});
+
+test("elsewhereRows: this project's sessions from branches with no checkout here", () => {
+  assert.deepEqual(elsewhereRows(projView, "unky-mo", NOW), [
+    { sessionId: "e1", name: "unky-mo@feat/search", branch: "feat/search", title: "Search", meta: "gcp · 3m ago" },
+  ]);
+  assert.deepEqual(elsewhereRows(null, "unky-mo", NOW), []);
+});

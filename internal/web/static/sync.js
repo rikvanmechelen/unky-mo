@@ -136,6 +136,43 @@ function syncCell(entry, configured, now) {
   }
 }
 
+// checkoutSync: for one checkout on the project page ({branch, isMain,
+// listed: the session ids its live and recent rows show}), the sync state
+// of each listed session (marks) and rows for its other synced sessions
+// (extra): Pull when newer elsewhere, Resume when here and not running.
+function checkoutSync(view, project, checkout, now) {
+  const out = { marks: {}, extra: [] };
+  if (!view || !view.configured) return out;
+  const name = checkout.isMain ? project : `${project}@${checkout.branch}`;
+  const listed = new Set(checkout.listed || []);
+  for (const e of view.entries || []) {
+    if (e.name !== name) continue;
+    out.marks[e.sessionId] = e.state;
+    if (listed.has(e.sessionId) || e.windowId) continue;
+    const meta = [e.host, syncAge(e.pushedAt, now)].filter(Boolean).join(" · ");
+    out.extra.push({
+      sessionId: e.sessionId, name: e.name, title: e.title || "Untitled session",
+      meta: e.state === "behind" ? `${meta} · newer than here` : meta,
+      state: e.state,
+      action: e.state === "behind" ? "pull" : e.state === "current" || e.state === "ahead" ? "resume" : null,
+    });
+  }
+  return out;
+}
+
+// elsewhereRows: the project's synced sessions whose branch has no checkout
+// here ("From other machines", Pull & open).
+function elsewhereRows(view, project, now) {
+  if (!view || !view.configured) return [];
+  return (view.entries || [])
+    .filter((e) => e.project === project && e.state === "elsewhere")
+    .map((e) => ({
+      sessionId: e.sessionId, name: e.name, branch: e.branch,
+      title: e.title || "Untitled session",
+      meta: [e.host, syncAge(e.pushedAt, now)].filter(Boolean).join(" · "),
+    }));
+}
+
 // syncIcon: two arrows, up and down (the TUI's ⇅), drawn so every font
 // shows it.
 function syncIcon() {
@@ -366,5 +403,5 @@ function createSyncPanel(root, { onRail } = {}) {
 }
 
 if (typeof module === "object" && module.exports) {
-  module.exports = { syncRail, syncHeadline, syncOthers, syncAge, appMachines, machineLabel, pendingHandoffs, syncCell };
+  module.exports = { syncRail, syncHeadline, syncOthers, syncAge, appMachines, machineLabel, pendingHandoffs, syncCell, checkoutSync, elsewhereRows };
 }

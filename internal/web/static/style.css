@@ -2360,3 +2360,4 @@ button.file-row.overview-file { padding: 3px 12px; }
 .session-sync.is-behind { color: var(--blue); }
 .session-sync.is-unsynced { opacity: 0.6; }
 .session-sync__age { color: var(--ink-3); }
+.checkout-session__sync { margin-right: 6px; vertical-align: -2px; }

@@ -268,3 +268,69 @@ func TestContinueHereChecksTheIDFirst(t *testing.T) {
 		t.Errorf("want 400, got %d %s", rec.Code, rec.Body)
 	}
 }
+
+// ── The project page (step 6): pull one, and fill in what's missing ─────
+
+const (
+	pullID  = "abababab-0000-0000-0000-000000000007"
+	fillID1 = "cdcdcdcd-0000-0000-0000-000000000008"
+	fillID2 = "efefefef-0000-0000-0000-000000000009"
+)
+
+func TestSyncPullAny(t *testing.T) {
+	f := newContinueFixture(t)
+	f.sync.EXPECT().Sessions(false).Return([]moSync.SessionMeta{
+		meta(pullID, "unky-mo@feat/login", "gcp", syncPushedAt),
+		meta(fillID1, "unky-mo@feat/search", "gcp", syncPushedAt), // no checkout here
+	}, nil).AnyTimes()
+	f.sync.EXPECT().Transcript(syncWindow.Path, pullID).Return(syncPushedAt.Add(-time.Hour), true).AnyTimes()
+	f.sync.EXPECT().Pull("unky-mo@feat/login", pullID, syncWindow.Path).Return(nil)
+	if rec := do(t, f.srv, http.MethodPost, "/api/sync/pull", `{"name":"unky-mo@feat/login","sessionId":"`+pullID+`"}`); rec.Code != http.StatusOK {
+		t.Errorf("pull: %d %s", rec.Code, rec.Body)
+	}
+	for name, tc := range map[string]struct {
+		body string
+		want int
+	}{
+		"not listed":       {`{"name":"unky-mo","sessionId":"` + fillID2 + `"}`, 404},
+		"no checkout here": {`{"name":"unky-mo@feat/search","sessionId":"` + fillID1 + `"}`, 409},
+		"not a session id": {`{"name":"unky-mo","sessionId":"../x"}`, 400},
+	} {
+		if rec := do(t, f.srv, http.MethodPost, "/api/sync/pull", tc.body); rec.Code != tc.want {
+			t.Errorf("%s: %d, want %d (%s)", name, rec.Code, tc.want, rec.Body)
+		}
+	}
+}
+
+// The live session's own transcript is never pulled over.
+func TestSyncPullAnyRefusesALiveSession(t *testing.T) {
+	f := newContinueFixture(t)
+	f.sync.EXPECT().Sessions(false).Return([]moSync.SessionMeta{meta(syncWindow.SessionID, "unky-mo@feat/login", "gcp", syncPushedAt)}, nil).AnyTimes()
+	f.sync.EXPECT().Transcript(gomock.Any(), gomock.Any()).Return(syncPushedAt.Add(-time.Hour), true).AnyTimes()
+	if rec := do(t, f.srv, http.MethodPost, "/api/sync/pull", `{"name":"unky-mo@feat/login","sessionId":"`+syncWindow.SessionID+`"}`); rec.Code != http.StatusConflict {
+		t.Errorf("want 409, got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Opening the project page pulls the project's sessions that have a
+// checkout here but no copy at all; an existing copy (older or not), a
+// branch with no checkout and another project are left alone. Once a
+// minute per project.
+func TestSyncFill(t *testing.T) {
+	f := newContinueFixture(t)
+	f.sync.EXPECT().Sessions(false).Return([]moSync.SessionMeta{
+		meta(fillID1, "unky-mo", "gcp", syncPushedAt),            // missing here: pulled
+		meta(fillID2, "unky-mo@feat/login", "gcp", syncPushedAt), // an older copy here: left
+		meta(pullID, "unky-mo@feat/search", "gcp", syncPushedAt), // no checkout: left
+		meta("aaaaaaaa-9999-0000-0000-000000000010", "other@x", "gcp", syncPushedAt),
+	}, nil).AnyTimes()
+	f.sync.EXPECT().Transcript("/ws/unky-mo", fillID1).Return(time.Time{}, false).AnyTimes()
+	f.sync.EXPECT().Transcript(syncWindow.Path, fillID2).Return(syncPushedAt.Add(-time.Hour), true).AnyTimes()
+	f.sync.EXPECT().Pull("unky-mo", fillID1, "/ws/unky-mo").Return(nil).Times(1)
+	for i, want := range []string{`{"pulled":1}`, `{"pulled":0}`} {
+		rec := do(t, f.srv, http.MethodPost, "/api/sync/fill", `{"project":"unky-mo"}`)
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != want {
+			t.Errorf("fill %d: %d %s, want %s", i, rec.Code, rec.Body, want)
+		}
+	}
+}

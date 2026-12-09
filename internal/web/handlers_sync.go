@@ -34,6 +34,7 @@ type syncState struct {
 	busy      gosync.Mutex
 	mu        gosync.Mutex
 	fetchedAt time.Time
+	filledAt  map[string]time.Time // project -> last /api/sync/fill
 }
 
 type syncSessionView struct {
@@ -187,6 +188,7 @@ type syncEntryView struct {
 	HandoffTo string    `json:"handoffTo,omitempty"`
 	HandoffAt time.Time `json:"handoffAt,omitzero"`
 	path      string    // the checkout here
+	missing   bool      // the checkout is here, the transcript isn't
 }
 
 // syncCheckouts maps sync names to checkouts here, the TUI's rule
@@ -252,7 +254,7 @@ func (s *Server) syncEntries(metas []moSync.SessionMeta) []syncEntryView {
 		}
 		if path, ok := checkouts[m.ProjectName]; ok {
 			local, here := s.deps.Sync.Transcript(path, m.SessionID)
-			e.State, e.Here, e.path = syncEntryState(m, local, here, host), true, path
+			e.State, e.Here, e.path, e.missing = syncEntryState(m, local, here, host), true, path, !here
 		} else {
 			e.State = "elsewhere"
 		}

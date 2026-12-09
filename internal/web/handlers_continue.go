@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"time"
 
 	moSync "github.com/rvanmech/unky-mo/internal/sync"
 	"github.com/rvanmech/unky-mo/internal/tmux"
@@ -257,4 +258,119 @@ func (s *Server) mainBranch(projPath string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// handleSyncPullAny is POST /api/sync/pull {name, sessionId}: pull one listed
+// session into its checkout here (the project page's Pull). Never a
+// session with no checkout here (continue it instead: that makes one),
+// never one running here, never over a newer copy (409).
+func (s *Server) handleSyncPullAny(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Name      string `json:"name"`
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxSmallBody)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err))
+		return
+	}
+	if !sessionIDPattern.MatchString(req.SessionID) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid session id"))
+		return
+	}
+	if !s.deps.Sync.Configured() {
+		writeError(w, http.StatusConflict, fmt.Errorf("sync isn't set up on this machine"))
+		return
+	}
+	metas, _, err := s.syncSessions(false)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	e, ok := s.syncEntry(metas, req.Name, req.SessionID)
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Errorf("no synced session %q for %q", req.SessionID, req.Name))
+		return
+	}
+	switch {
+	case !e.Here:
+		writeError(w, http.StatusConflict, fmt.Errorf("no checkout of %s here: continue it to make one", e.Name))
+		return
+	case e.WindowID != "":
+		writeError(w, http.StatusConflict, fmt.Errorf("this session is running here: stop it before pulling another machine's copy over it"))
+		return
+	}
+	if !s.sync.busy.TryLock() {
+		writeError(w, http.StatusConflict, fmt.Errorf("a sync is running; try again in a moment"))
+		return
+	}
+	defer s.sync.busy.Unlock()
+	if err := s.deps.Sync.Pull(e.Name, e.SessionID, e.path); err != nil {
+		code := http.StatusBadGateway
+		if errors.Is(err, moSync.ErrLocalNewer) {
+			code = http.StatusConflict
+		}
+		writeError(w, code, err)
+		return
+	}
+	writeJSON(w, map[string]string{})
+}
+
+// syncFillEvery: a project's missing sessions are pulled at most this often.
+const syncFillEvery = time.Minute
+
+// handleSyncFill is POST /api/sync/fill {project}: when the project page
+// opens, pull the project's synced sessions that have a checkout here but
+// no copy at all (the TUI's autoSyncPull). Never over a copy, old or new;
+// once a minute per project; nothing while another sync runs.
+func (s *Server) handleSyncFill(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Project string `json:"project"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxSmallBody)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err))
+		return
+	}
+	if !s.deps.Sync.Configured() {
+		writeJSON(w, map[string]int{"pulled": 0})
+		return
+	}
+	s.sync.mu.Lock()
+	if s.sync.filledAt == nil {
+		s.sync.filledAt = map[string]time.Time{}
+	}
+	recent := time.Since(s.sync.filledAt[req.Project]) < syncFillEvery
+	if !recent {
+		s.sync.filledAt[req.Project] = time.Now()
+	}
+	s.sync.mu.Unlock()
+	if recent || !s.sync.busy.TryLock() {
+		writeJSON(w, map[string]int{"pulled": 0})
+		return
+	}
+	defer s.sync.busy.Unlock()
+	metas, err := s.deps.Sync.Sessions(false)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	pulled := 0
+	for _, e := range s.syncEntries(metas) {
+		// sync's pull checks the id as a file name; resuming it (the launch)
+		// checks it as a Claude session id.
+		if e.Project != req.Project || !e.missing || e.WindowID != "" {
+			continue
+		}
+		if s.deps.Sync.Pull(e.Name, e.SessionID, e.path) == nil {
+			pulled++
+		}
+	}
+	writeJSON(w, map[string]int{"pulled": pulled})
 }
