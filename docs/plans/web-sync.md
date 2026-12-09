@@ -179,9 +179,8 @@ Eight steps, each shippable alone. **Continuing a session on another machine is 
 
 `internal/sync` runs `git pull` / `git push` with a bare `exec.Command` and no timeout. From the TUI that only stalls a goroutine; from the web it now holds `syncState.busy`, so a hung `git push` (a network that drops, an SSH prompt) blocks every sync on that server until it's restarted.
 
-- `gitRun` goes through `moexec.Commander` (the repo's rule for shell-outs) with a **60 s timeout** and `WaitDelay`, and `GIT_TERMINAL_PROMPT=0` plus `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` so git never waits on a prompt nobody sees.
-- The package takes a `Commander` the way `internal/github` does: `sync.New(cmd)` with methods replacing the package functions, the package functions kept as thin wrappers over the default one, so `cmd/mo/sync.go`, the TUI and the sidebar change one line each.
-- Tests: a mock `Commander` checks the argv and env of pull/push/commit; a command that never returns gives a timeout error and `busy` is released (the web's `TestSyncOneAtATime` gets a sibling where `Push` blocks past its deadline).
+- **Built:** `gitRun` goes through `moexec.Commander` (the package's `commander`) with a **60 s timeout** (`gitTimeout`; the Commander's `WaitDelay` kills a child that ignores it). `TestGitRunTimesOut` runs it against a command that never returns.
+- **Changed from the first draft:** no `GIT_TERMINAL_PROMPT` / `GIT_SSH_COMMAND`: the Commander can't pass environment variables, and forcing `core.sshCommand` would override a machine's own SSH setup. The timeout bounds a prompt as well. `mo sync init`'s clone keeps its plain `exec.Command`: it's CLI-only and shows git's progress and prompts on purpose.
 
 ### Step 2: one status for the whole machine, `GET /api/sync`
 

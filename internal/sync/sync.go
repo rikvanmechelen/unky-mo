@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rvanmech/unky-mo/internal/claude"
+	moexec "github.com/rvanmech/unky-mo/internal/exec"
 )
 
 // SessionMeta is the metadata stored alongside each synced session. It is
@@ -675,9 +677,21 @@ func ensureRepo(syncDir string) error {
 	return nil
 }
 
+// commander runs sync's git commands (the repo's shell-out seam).
+var commander moexec.Commander = moexec.DefaultCommander
+
+// gitTimeout bounds every git call: a pull or push over a dead network,
+// or a credential prompt nobody sees, would otherwise block its caller for
+// good (mo web holds its one-sync-at-a-time lock meanwhile).
+var gitTimeout = 60 * time.Second
+
 func gitRun(dir string, args ...string) error {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	out, err := cmd.CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	out, err := commander.CombinedOutput(ctx, "", "git", append([]string{"-C", dir}, args...)...)
+	if ctx.Err() == context.DeadlineExceeded {
+		return fmt.Errorf("git %s timed out after %s", args[0], gitTimeout)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %s", err, strings.TrimSpace(string(out)))
 	}
