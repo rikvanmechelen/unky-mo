@@ -146,3 +146,30 @@ test("elsewhereRows: this project's sessions from branches with no checkout here
   ]);
   assert.deepEqual(elsewhereRows(null, "unky-mo", NOW), []);
 });
+
+// ── The "Synced sessions" overview (step 7) ────────────────────────────
+const { overviewGroups, waitingCount } = require("../static/sync.js");
+
+test("overviewGroups sorts by what needs doing, each row with the right action", () => {
+  const v = { configured: true, entries: [
+    { name: "p", project: "p", branch: "", sessionId: "b1", title: "Behind here", host: "gcp", pushedAt: at(5), state: "behind", here: true },
+    { name: "p@x", project: "p", branch: "x", sessionId: "e1", title: "Elsewhere", host: "gcp", pushedAt: at(3), state: "elsewhere", here: false },
+    { name: "p", project: "p", branch: "", sessionId: "a1", title: "Ahead live", host: "laptop", pushedAt: at(60), state: "ahead", here: true, windowId: "@3" },
+    { name: "p", project: "p", branch: "", sessionId: "a2", title: "Ahead idle", host: "laptop", pushedAt: at(90), state: "ahead", here: true },
+    { name: "q", project: "q", branch: "", sessionId: "c1", title: "", host: "laptop", pushedAt: at(600), state: "current", here: true },
+    { name: "q", project: "q", branch: "", sessionId: "c2", title: "Live current", host: "laptop", pushedAt: at(700), state: "current", here: true, windowId: "@4" },
+    { name: "p", project: "p", branch: "", sessionId: "b2", title: "Behind but running", host: "gcp", pushedAt: at(1), state: "behind", here: true, windowId: "@5" },
+  ] };
+  const g = overviewGroups(v, NOW);
+  const brief = (rows) => rows.map((r) => `${r.sessionId}:${r.action}`);
+  // Newest push first in each group. A session newer elsewhere but running
+  // here waits too: open its chat (stop it, then pull).
+  assert.deepEqual(brief(g.waiting), ["b2:chat", "e1:open", "b1:pull"]);
+  assert.deepEqual(brief(g.changed), ["a1:push", "a2:resume"]);
+  assert.deepEqual(brief(g.current), ["c1:resume", "c2:chat"]);
+  assert.equal(g.waiting[1].where, "p · x");
+  assert.equal(g.current[0].title, "Untitled session");
+  assert.equal(g.waiting[2].meta, "gcp · 5m ago");
+  assert.equal(waitingCount(v), 2);
+  assert.equal(waitingCount(null), 0);
+});

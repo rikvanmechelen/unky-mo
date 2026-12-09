@@ -2361,3 +2361,22 @@ button.file-row.overview-file { padding: 3px 12px; }
 .session-sync.is-unsynced { opacity: 0.6; }
 .session-sync__age { color: var(--ink-3); }
 .checkout-session__sync { margin-right: 6px; vertical-align: -2px; }
+
+/* The "Synced sessions" overview (app.js openOverview): a dialog, the whole
+   screen on a phone. */
+.sync-overview { width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 64px); }
+.sync-overview__head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.sync-overview__head .dialog__title { flex: 1; margin: 0; }
+.sync-overview__checked { color: var(--ink-3); font-size: 13px; }
+.sync-overview__group { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-3); margin: 20px 0 4px; }
+.sync-overview__empty { margin: 4px 0; color: var(--ink-3); font-size: 14px; }
+.sync-overview__row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.sync-overview__text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sync-overview__title { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-overview__meta { color: var(--ink-3); font-size: 13px; overflow-wrap: anywhere; }
+.sync-overview__row .btn { flex: none; display: inline-flex; align-items: center; text-decoration: none; }
+.sync-badge { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: var(--blue); color: var(--paper); font-size: 11px; line-height: 18px; text-align: center; font-weight: 700; }
+.sync-badge[hidden] { display: none; }
+@media (max-width: 600px) {
+  .sync-overview { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; }
+}

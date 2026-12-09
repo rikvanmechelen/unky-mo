@@ -173,6 +173,41 @@ function elsewhereRows(view, project, now) {
     }));
 }
 
+// overviewGroups sorts every synced session (GET /api/sync) by what needs
+// doing, newest push first: waiting (newer elsewhere, or no checkout
+// here), changed (changed here since the push), current. Each row's action:
+// "chat" (running here, and nothing else to do from a list), "push"
+// (running and changed), "pull", "open" (Pull & open: no checkout here),
+// "resume".
+function overviewGroups(view, now) {
+  const g = { waiting: [], changed: [], current: [] };
+  if (!view || !view.configured) return g;
+  const entries = [...(view.entries || [])].sort((a, b) => Date.parse(b.pushedAt || 0) - Date.parse(a.pushedAt || 0));
+  for (const e of entries) {
+    let action;
+    if (e.state === "elsewhere") action = "open";
+    else if (e.windowId) action = e.state === "ahead" ? "push" : "chat";
+    else action = e.state === "behind" ? "pull" : "resume";
+    const row = {
+      sessionId: e.sessionId, name: e.name, windowId: e.windowId || "",
+      title: e.title || "Untitled session",
+      where: e.branch ? `${e.project} · ${e.branch}` : e.project,
+      meta: [e.host, syncAge(e.pushedAt, now)].filter(Boolean).join(" · "),
+      state: e.state, action,
+    };
+    if (e.state === "behind" || e.state === "elsewhere") g.waiting.push(row);
+    else if (e.state === "ahead") g.changed.push(row);
+    else g.current.push(row);
+  }
+  return g;
+}
+
+// waitingCount: the sessions one can act on from the overview's "Waiting
+// for you" (the header link's badge).
+function waitingCount(view) {
+  return overviewGroups(view, 0).waiting.filter((r) => r.action !== "chat").length;
+}
+
 // syncIcon: two arrows, up and down (the TUI's ⇅), drawn so every font
 // shows it.
 function syncIcon() {
@@ -403,5 +438,5 @@ function createSyncPanel(root, { onRail } = {}) {
 }
 
 if (typeof module === "object" && module.exports) {
-  module.exports = { syncRail, syncHeadline, syncOthers, syncAge, appMachines, machineLabel, pendingHandoffs, syncCell, checkoutSync, elsewhereRows };
+  module.exports = { syncRail, syncHeadline, syncOthers, syncAge, appMachines, machineLabel, pendingHandoffs, syncCell, checkoutSync, elsewhereRows, overviewGroups, waitingCount };
 }

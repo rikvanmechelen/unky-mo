@@ -555,6 +555,13 @@ async function pollSync() {
   }
   syncView = view;
   if (lastProjects) renderSessions(lastProjects);
+  const btn = document.getElementById("sync-overview-btn");
+  const badge = document.getElementById("sync-badge");
+  btn.hidden = !view; // this server has no sync at all
+  const n = waitingCount(view);
+  badge.hidden = n === 0;
+  badge.textContent = String(n);
+  if (overviewDialog && overviewDialog.open) renderOverview();
   renderHandoffs(view);
 }
 
@@ -584,6 +591,83 @@ function renderHandoffs(view) {
     ]);
   }));
 }
+
+// ── The "Synced sessions" overview (docs/plans/web-sync.md step 7) ─────
+let overviewDialog = null;
+
+function openOverview() {
+  if (!overviewDialog) {
+    overviewDialog = el("dialog", { class: "dialog sync-overview", "aria-label": "Synced sessions" });
+    overviewDialog.addEventListener("click", (e) => { if (e.target === overviewDialog) overviewDialog.close(); });
+    document.body.appendChild(overviewDialog);
+  }
+  renderOverview();
+  if (!overviewDialog.open) overviewDialog.showModal();
+  syncFetchedAt = 0; // look in the sync repo now
+  pollSync();
+}
+
+function renderOverview() {
+  const d = overviewDialog;
+  const close = el("button", { class: "link-btn", type: "button", text: "Close" });
+  close.addEventListener("click", () => d.close());
+  const check = el("button", { class: "link-btn", type: "button", text: "Check now", title: "Look in the sync repo for newer copies" });
+  check.addEventListener("click", () => { syncFetchedAt = 0; pollSync(); });
+  const parts = [el("div", { class: "sync-overview__head" }, [
+    el("h2", { class: "dialog__title", text: "Synced sessions" }),
+    el("span", { class: "sync-overview__checked", text: syncView && syncView.checkedAt ? `checked ${syncAge(syncView.checkedAt, Date.now())}` : "" }),
+    check, close,
+  ])];
+  if (!syncView || !syncView.configured) {
+    parts.push(el("p", { class: "dialog__text", text: "Sync isn't set up on this machine. In a terminal: mo sync init <private repo URL> (once per machine), and mo sync init-key once on one machine, then copy the key to the others (mo sync show-key)." }));
+    d.replaceChildren(...parts);
+    return;
+  }
+  const g = overviewGroups(syncView, Date.now());
+  const group = (title, rows, empty) => {
+    parts.push(el("h3", { class: "sync-overview__group", text: title }));
+    if (!rows.length) {
+      parts.push(el("p", { class: "sync-overview__empty", text: empty }));
+      return;
+    }
+    for (const r of rows) parts.push(overviewRow(r));
+  };
+  group("Waiting for you", g.waiting, "Nothing newer elsewhere.");
+  group("Not synced since they changed", g.changed, "Nothing changed since its last sync.");
+  group("Up to date", g.current, "Nothing synced yet.");
+  d.replaceChildren(...parts);
+}
+
+function overviewRow(r) {
+  let action;
+  const labels = { push: "Sync", pull: "Pull", open: "Pull & open", resume: "Resume" };
+  if (r.action === "chat") {
+    action = el("a", { class: "btn btn--small", href: chatURL(r.windowId), text: "Open chat" });
+  } else {
+    action = el("button", { class: `btn btn--small${r.action === "open" ? " btn--primary" : ""}`, type: "button", text: labels[r.action] });
+    action.addEventListener("click", async () => {
+      if (r.action === "open" || r.action === "resume") {
+        return startSession(null, { name: r.name, sessionId: r.sessionId }, action, { url: "/api/sync/continue" });
+      }
+      action.disabled = true;
+      const { res, data } = r.action === "push"
+        ? await postJSON(`/api/sessions/${encodeURIComponent(r.windowId)}/sync`, {})
+        : await postJSON("/api/sync/pull", { name: r.name, sessionId: r.sessionId });
+      if (!res.ok) showError(r.action === "push" ? "Couldn't sync" : "Couldn't pull", data, res);
+      await pollSync();
+    });
+  }
+  return el("div", { class: `sync-overview__row is-${r.state}` }, [
+    el("span", { class: `session-sync is-${r.state === "elsewhere" ? "behind" : r.state}` }, [syncIcon()]),
+    el("span", { class: "sync-overview__text" }, [
+      el("span", { class: "sync-overview__title", text: r.title }),
+      el("span", { class: "sync-overview__meta", text: `${r.where} · ${r.meta}` }),
+    ]),
+    action,
+  ]);
+}
+
+document.getElementById("sync-overview-btn").addEventListener("click", openOverview);
 
 async function pollState() {
   try {

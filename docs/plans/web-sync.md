@@ -280,7 +280,7 @@ A hand-off is cleared by the next push of that session (from anywhere), or when 
 - A **Sync** link in the dashboard header, next to the machine chip and Devices, with a count badge for what's waiting (`behind` + `elsewhere`), from the same `GET /api/sync` the Sessions column polls.
 - It opens a dialog (a full page on a phone) grouped by what needs doing, as sketched under UI section 4: **Waiting for you**, **Not synced since they changed**, **Up to date**. Each row's action goes to the right place: Open chat (live here), Resume, Pull, Pull & open, Sync.
 - **Not set up**: the commands to run, nothing to click.
-- Tests: Node for the grouping and the count; headless for the dialog, its actions and the phone layout.
+- **Built** (`openOverview` in `app.js`, `overviewGroups`/`waitingCount` in `sync.js`). Resume and Pull & open both go through "Continue here" (`POST /api/sync/continue`), which finds the main checkout's branch for a session synced under the bare project name. A session newer elsewhere but running here waits with Open chat, and isn't counted in the badge. Tests: `overviewGroups` (groups, actions, newest first), `waitingCount`. Headless: the link's badge, the dialog's groups and actions, on desktop and full screen on a phone.
 
 ### Step 8: removing and pruning
 
