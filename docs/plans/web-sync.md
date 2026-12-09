@@ -164,35 +164,100 @@ Sync isn't set up on this machine.
   mo sync init-key                    (once, on one machine; then copy the key)
 ```
 
-## Server
+## Server (as built)
 
-Following the usual rules: the browser never names a path, a session id it wasn't given, or a sync name; the server takes them from the state row or its own listing.
+- **`Syncer`** (`deps.go`, mocked): `Configured`, `Sessions(fetch)`, `Push(name, path, session)`, `Pull(name, session, path)`, `Transcript(path, session)` (the local copy's mtime), `Hostname`. The real one wraps `internal/sync`.
+- **`GET /api/sessions/{w}/sync[?fetch=1]`**: the window's checkout (sync name from the window name, `tmux.SyncName`): `{configured, name, live: {sessionId, state, host, pushedAt}, sessions: [...], checkedAt, fetchError}`. `?fetch=1` pulls the sync repo at most once a minute.
+- **`POST /api/sessions/{w}/sync`**: push the window's live session. **`POST /api/sessions/{w}/sync/pull`** `{sessionId}`: pull a session the listing has for this checkout; never the window's own live one; `ErrLocalNewer` → 409.
+- **One push, pull or fetch at a time** (`syncState.busy`, 409 otherwise). The TUI and the sidebar write the same repo; git's own index lock is all that orders them against the web.
 
-- **`internal/web` `Syncer` interface** (`deps.go`, mocked): `Configured() bool`, `Status(fetch bool) (SyncStatus, error)`, `Push(syncName, checkoutPath, sessionID string) error`, `Pull(syncName, checkoutPath string) error`. The real one wraps `internal/sync` through `exec.Commander` (its `git` calls move onto the seam, with a timeout).
-- **`GET /api/sync`** → `{configured, checkedAt, entries: [{name, project, branch, title, host, pushedAt, sessionId, state, live: {windowId}?, here: bool}]}`. Local-only by default (cheap, ETag'd); `?fetch=1` does the `git pull`, at most once a minute per server (a second caller gets the cached result and its `checkedAt`). States as in the table above, worked out by the server from the state file and `claude.ProjectsDirForPath`.
-- **`POST /api/sessions/{windowID}/sync`** → push that window's live session, its sync name and path from the state row (`syncProjectName`'s rule, moved into `ops`). Answers 409 with `{choices: ["replace", "pull"]}` when the slot holds another session (`replaced`) and the request didn't say `replace: true`.
-- **`POST /api/sync/{name}/pull`** → pull one entry into its checkout here. `name` must be one `/api/sync` listed; 404 otherwise. 409 when the local copy is newer (`localNewer`), with the times, never forced.
-- **`POST /api/sync/{name}/open`** → `elsewhere`: create the worktree (the existing `CreateWorktreeAndLaunch` path, `NoSwitch`), pull, resume. Same busy-window 409s as the other launches.
-- **One sync at a time**: a server mutex around push/pull/fetch (the repo is one git checkout). A second request while one runs gets 409 "a sync is running".
-- **The TUI stays the source of truth for nothing here**: sync state isn't in the state file; the web reads the sync repo itself (read-only for status, and the same `sync.Push`/`Pull` the sidebar uses for actions). Two writers on the sync repo (TUI and web) are serialized by git's own index lock; the web's mutex only covers the web.
+## Remaining work
 
-## Steps
+Seven steps, each shippable alone, in this order: the first fixes a real risk in what's built, the next ones reuse one shared piece, the last ones need the earlier ones.
 
-1. **Status, read-only.** `Syncer.Status`, `GET /api/sync`, the chat chip (states only, tap = card) and the Sessions table column. Tests: the state rules on a temp sync repo with fixture metadata and transcripts with set mtimes (`current`/`ahead`/`behind`/`elsewhere`/`replaced`/none), the fetch rate limit, not-configured.
-2. **Push.** `POST /api/sessions/{w}/sync`, the chip's Sync, the `replaced` confirm. Tests: the sync name and path come from the state row, the 409 + choices, a running sync → 409, a push error surfaced.
-3. **Project page.** The checkout sync line, ⇅ marks, **Pull**, the auto-pull of missing sessions on open, "From other machines" with **Pull & open**.
-4. **Synced sessions dialog**, the header link with its count.
-5. **Docs**, and the headless check on both machine shapes (laptop with a live TUI; the GCP VM).
+### Step 1: sync's git calls get a timeout (fixes what's built)
+
+`internal/sync` runs `git pull` / `git push` with a bare `exec.Command` and no timeout. From the TUI that only stalls a goroutine; from the web it now holds `syncState.busy`, so a hung `git push` (a network that drops, an SSH prompt) blocks every sync on that server until it's restarted.
+
+- `gitRun` goes through `moexec.Commander` (the repo's rule for shell-outs) with a **60 s timeout** and `WaitDelay`, and `GIT_TERMINAL_PROMPT=0` plus `GIT_SSH_COMMAND="ssh -o BatchMode=yes"` so git never waits on a prompt nobody sees.
+- The package takes a `Commander` the way `internal/github` does: `sync.New(cmd)` with methods replacing the package functions, the package functions kept as thin wrappers over the default one, so `cmd/mo/sync.go`, the TUI and the sidebar change one line each.
+- Tests: a mock `Commander` checks the argv and env of pull/push/commit; a command that never returns gives a timeout error and `busy` is released (the web's `TestSyncOneAtATime` gets a sibling where `Push` blocks past its deadline).
+
+### Step 2: one status for the whole machine, `GET /api/sync`
+
+Steps 3–6 all need "every synced session, and where it stands here", not just one window's checkout. Build it once.
+
+- **Mapping a sync name to a checkout here**, the TUI's rule (`autoSyncPull`'s `pathFor`): `project` → that project's path (`ProjectLister`), `project@branch` → the worktree on that branch (`WorktreeReader.ListBranches`). No checkout → `elsewhere`. Cached per project with the worktree list's existing TTL.
+- **`GET /api/sync[?fetch=1]`** → `{configured, checkedAt, fetchError, entries: [{name, project, branch, sessionId, title, host, pushedAt, state, here: bool, windowId?}]}`, newest push first. `state` adds `elsewhere` to the per-window states; `windowId` is set when the session is live in a window here (from the state file), so the browser can link straight to its chat. ETag'd: unchanged answers are a 304.
+- `handleSyncStatus` (per window) becomes a filter over the same computation, so the states can't disagree between views.
+- Tests: the mapping (main checkout, a worktree, a branch with no worktree, a project that doesn't exist here), `elsewhere`, `windowId` for a live session, the shared rate limit (a fetch from either endpoint counts), the 304.
+
+### Step 3: resume from the chat page
+
+Needed by the Files panel's Pull ("pulled, now what?") and by step 5.
+
+- `POST /api/windows/{w}/sessions` takes `resume_id`, with the project launch's checks: the id's shape, the transcript must exist in the window's checkout (`History.TranscriptExists`), a session already live elsewhere is a 409 pointing at its window.
+- `startSession`, `chooseMode` and `chatURL` move from `app.js` to `common.js`, so the chat page gets the same busy-window menu (switch / park and resume / alongside) as the dashboard. `globals.test.js` guards the move.
+- The Files panel's other sessions get **Resume** once they're here (`current` or `ahead`, not live), and Pull turns into Resume after it succeeds.
+- Tests: the window launch with `resume_id` (shape → 400, not in the checkout → 404, live elsewhere → 409, busy window → the choices, success reaching `SessionOps` with the id), `syncOthers` offering Resume.
+
+### Step 4: the dashboard's Sessions table
+
+- A narrow **sync column** after Branch: the icon in its state colour, with the push's age ("2h"), from `GET /api/sync` matched on each row's `session_id`. Nothing for a session that was never synced, so the column stays quiet until sync is used.
+- Tapping it: **ahead** or never synced → push (`POST /api/sessions/{w}/sync`), with the button in its busy state; **current** → a small popover (pushed from where, when, "Sync again"); **behind** → the popover says to stop the session to pull, as the Files panel does.
+- Polled with the dashboard's state poll but at most every 15 s (local, cheap), and `?fetch=1` when the page comes to the front, at most every 2 minutes.
+- On a phone the column shrinks to the icon.
+- Tests (Node): the column's cell for each state, matching rows by session id. Headless: the column, a push from it.
+
+### Step 5: the project page
+
+- **Each checkout's sessions** get the sync icon in their state colour next to the title, for the live and recent rows (`GET /api/sync` filtered on the checkout's sync name, matched on session id), plus synced sessions that aren't in the recent list (older than its five, or pulled but never resumed) as extra rows: "⇅ Index the archive · gcp · 10m · newer than here [Pull]".
+- **Pull** on `behind`, **Resume** on anything here and not live.
+- **From other machines**: a group under the checkouts for `elsewhere` entries of this project, one row per session (several per branch now): "feat/search · Index the archive · gcp · 10m [Pull & open]".
+- **Pull & open** = `POST /api/sync/open {name, sessionId}`: the server checks the entry is in its listing and `elsewhere`; creates the worktree on that branch (fetching the branch first when it's only on the remote, as the reviewer view does; a branch on neither → 404 "the branch isn't on this machine's remote"); pulls into the new worktree; resumes there through the existing launch path (`NoSwitch`, busy-window 409s as usual). Any failure after the worktree exists leaves it (with a message saying so) rather than removing work.
+- **Opening the project page pulls the sessions missing here**, the TUI's `autoSyncPull`: only ones with a checkout here and no local copy, never over an existing one. `POST /api/sync/fill {project}` (a POST: it writes transcripts), once per page open, rate-limited like a fetch.
+- Tests: Go for `/api/sync/open` (not listed → 404, not `elsewhere` → 409, branch only on the remote fetched, neither → 404, the pull before the launch, the launch's 409s passed through) and `/api/sync/fill` (only missing ones, only with a checkout, never over a local copy); Node for the row building; headless for the page.
+
+### Step 6: the "Synced sessions" overview
+
+- A **Sync** link in the dashboard header, next to the machine chip and Devices, with a count badge for what's waiting (`behind` + `elsewhere`), from the same `GET /api/sync` the Sessions column polls.
+- It opens a dialog (a full page on a phone) grouped by what needs doing, as sketched under UI section 4: **Waiting for you**, **Not synced since they changed**, **Up to date**. Each row's action goes to the right place: Open chat (live here), Resume, Pull, Pull & open, Sync.
+- **Not set up**: the commands to run, nothing to click.
+- Tests: Node for the grouping and the count; headless for the dialog, its actions and the phone layout.
+
+### Step 7: removing and pruning
+
+Every pushed session now stays in the sync repo until someone removes it.
+
+- **`sync.Remove(name, sessionID)`**: `git rm` its directory (and the same session's legacy directory, if any), commit ("sync update", no names), push. Removing never touches local transcripts.
+- **CLI**: `mo sync remove <name> <session-id>`, and `mo sync prune [--keep N] [--older-than 30d] [--dry-run]` per checkout (default: keep the newest 10 per checkout, drop anything older than 90 days), printing what it removes.
+- **Web**: **Remove from sync** on the overview's rows (and the project page's synced-only rows), behind a confirm ("removes it from the sync repo for every machine; the copy here stays"), same 409-and-choices shape as the web's other destructive actions.
+- **Automatic pruning: off by default.** `[sync] keep_per_checkout = N` in the config makes a push prune that checkout to its newest N. Deleting another machine's work as a side effect of a push is the kind of surprise that's better opted into (open question below).
+- Tests: `Remove` and prune on a real repo (the legacy directory too, the other checkouts untouched, `--dry-run` writing nothing), the web's confirm and 409, the config's auto-prune on push.
+
+### Order and size
+
+| Step | Touches | Size |
+|---|---|---|
+| 1. Git timeouts | `internal/sync`, callers | small |
+| 2. `GET /api/sync` | `handlers_sync.go` | medium |
+| 3. Resume from chat | `handlers_launch.go`, `common.js`, `sync.js` | small |
+| 4. Sessions column | `app.js`, CSS | small |
+| 5. Project page | `handlers_sync.go`, `app.js` | large |
+| 6. Overview dialog | `app.js` (or `sync-overview.js`), CSS | medium |
+| 7. Remove and prune | `internal/sync`, `cmd/mo/sync.go`, web | medium |
+
+Steps 1–3 are worth doing together; 4–7 can follow in any order after step 2.
 
 ## Decisions
 
 - **Setup stays in the CLI.** The web says how; it never shows, takes or stores the key.
-- **States, not timestamps.** The server decides `current`/`ahead`/`behind`; the browser draws them.
-- **Auto-pull only fills gaps** (as the TUI does); replacing an existing local copy is always a click.
-- **A push that replaces another machine's session is always confirmed.**
+- **States, not timestamps.** The server decides `current`/`ahead`/`behind`/`elsewhere`; the browser draws them, in the same colours everywhere (green, amber, blue, grey).
+- **Auto-pull only fills gaps** (as the TUI does); replacing an existing local copy is always a click, and never the session running in that window.
+- **Removing from sync is always confirmed**, and never touches a local transcript.
 
 ## Open questions
 
-- **Several sessions per checkout.** The one-slot limit is the biggest rough edge: syncing a second conversation in the same checkout throws away the first. Fixing it means a sync name per session (`project@branch/<session id>`) and a migration. Worth doing before or with this, or live with the confirm?
-- **Push automatically?** E.g. when a session goes idle after a turn, or when it ends. Convenient for laptop → GCP hand-offs, but every turn becomes a `git push`. A per-machine setting (`[sync] auto_push = "on-end"`) is a natural later step.
-- **"Continue on <machine>".** With the Machines list in the launcher, a session's card could offer "Continue on gcp": push here, then open gcp's project page where the session waits under "From other machines". Nice, but only after the basics.
+- **Auto-prune default.** Off (as planned), or keep the newest 10 per checkout from the start? Off means the repo grows until someone runs `mo sync prune`; on means a push can quietly remove a session another machine pushed weeks ago.
+- **Push automatically?** E.g. when a session ends, or goes idle after a turn. Convenient for laptop → GCP hand-offs, but every turn becomes a `git push`. A per-machine setting (`[sync] auto_push = "on-end"`) after step 7.
+- **"Continue on <machine>".** With the Machines list in the launcher, a session could offer "Continue on gcp": push here, then open gcp's project page where it waits under "From other machines". After step 5.
