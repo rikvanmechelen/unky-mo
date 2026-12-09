@@ -1370,6 +1370,23 @@ body.is-resizing-term { cursor: row-resize; user-select: none; }
 .term-drawer.is-fullscreen .term-drawer__output { flex: 1; min-height: 0; height: auto; }
 .term-drawer.is-fullscreen .term-drawer__hint, .term-drawer.is-fullscreen .term-drawer__keys, .term-drawer.is-fullscreen .term-drawer__line { flex: none; }
 html.has-term-fullscreen, html.has-term-fullscreen body { overflow: hidden; }
+/* A phone's open terminal (terminal.js sheetMode): a sheet over the page,
+   its bottom on the visible area's (above the keyboard), --term-sheet-h
+   tall (full height until its handle is dragged). The handle on top is a
+   grab bar: drag to resize, tap to hide. */
+.term-drawer.is-sheet {
+  position: fixed; left: 0; right: 0; z-index: 40;
+  top: calc(var(--term-vt, 0px) + var(--term-vh, 100dvh) - var(--term-sheet-h, 100dvh));
+  height: var(--term-sheet-h, 100dvh); border-radius: 0; border-top: 1px solid var(--term-line);
+}
+.term-drawer.is-sheet .term-drawer__body:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.term-drawer.is-sheet .term-drawer__output { flex: 1; min-height: 0; height: auto; }
+.term-drawer.is-sheet .term-drawer__keys, .term-drawer.is-sheet .term-drawer__line { flex: none; }
+.term-drawer.is-sheet .term-drawer__handle { position: relative; top: 0; flex: none; height: 24px; cursor: grab; }
+.term-drawer.is-sheet .term-drawer__handle::after { top: 10px; opacity: 0.8; }
+.home-term.is-sheet { border-radius: 0; }
+.term-drawer__place { height: 37px; background: var(--term-bg); }
+.term-drawer__place[hidden] { display: none; }
 /* The home screen's terminal sits in the page, not at the bottom of a column. */
 .home-term { border-radius: 6px; overflow: hidden; }
 .home-term.is-fullscreen { border-radius: 0; }

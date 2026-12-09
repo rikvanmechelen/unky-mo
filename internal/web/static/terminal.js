@@ -151,6 +151,28 @@ function keepRows(size, prev, typing) {
   return size;
 }
 
+// On a phone the open terminal is a bottom sheet: full height at first,
+// its handle dragged down for a shorter one (the page shows above it),
+// tapped or dragged below SHEET_MIN_PX to hide it. A height is stored as
+// pixels, or null for full height.
+const SHEET_MIN_PX = 160;
+
+// sheetGesture says what a touch on the sheet's handle did: hide (a tap,
+// or dragged below the minimum), or the new height (null: full).
+function sheetGesture({ startH, endH, moved, vh }) {
+  if (moved < 6 || endH < SHEET_MIN_PX) return { hide: true };
+  if (endH >= vh - 24) return { hide: false, height: null };
+  return { hide: false, height: Math.round(endH) };
+}
+
+// sheetHeight is the sheet's height for the visible height vh (the visual
+// viewport, which the keyboard shrinks): the stored one, never taller than
+// what's visible, nor shorter than the minimum unless that's all there is.
+function sheetHeight(stored, vh) {
+  const h = stored == null ? vh : Math.max(SHEET_MIN_PX, stored);
+  return Math.round(Math.min(h, vh));
+}
+
 // ANSI colours 0-15, then the 6x6x6 cube and the gray ramp of 256 colours.
 function ansi256(n) {
   if (n < 16) return `var(--ansi-${n})`;
@@ -414,6 +436,10 @@ function createTerminalDrawer(root, opts = {}) {
     "aria-orientation": "horizontal", "aria-label": "Resize terminal",
     title: "Drag to resize, double-click to maximize",
   });
+  // While the sheet is open the drawer leaves the page; this keeps its
+  // bar's place, so the page doesn't move under it.
+  const placeholder = el("div", { class: "term-drawer__place", hidden: "" });
+  root.after(placeholder);
   root.replaceChildren(
     handle,
     el("div", { class: "term-drawer__bar" }, [tabsEl, emptyEl, startBtn, backBtn, chatLink, newBtn, el("span", { class: "term-drawer__spacer" }), errorEl, liveBtn, fullBtn, closeBtn, toggleBtn]),
@@ -427,6 +453,13 @@ function createTerminalDrawer(root, opts = {}) {
   let selected = null; // tab key: a pane id (no "%"), or "s<pid>" for a shell
   let open = false; // collapsed until a tab, Show or New terminal opens it; the open tab or Hide collapses it
   let full = false; // full screen: the drawer covers the whole page
+  let sheetOn = false; // a phone's bottom sheet (sheetMode): the open drawer, fixed over the page
+  let sheetH = (() => { // its height: px, or null for full height
+    try {
+      const v = Number(localStorage.getItem(heightKey + ".sheet"));
+      return v > 0 ? v : null;
+    } catch { return null; }
+  })();
   let tabsKey = null; // last rendered tab data — unchanged polls don't rebuild (keeps clicks)
   let listed = false; // the list has loaded once (Start mo waits for it)
   let wantTUI = false; // Start mo was pressed: open the TUI's tab once it's listed
@@ -515,8 +548,9 @@ function createTerminalDrawer(root, opts = {}) {
     toggleBtn.hidden = !any;
     toggleBtn.textContent = open ? "Hide" : "Show";
     body.hidden = !open || !any;
-    if (full && body.hidden) setFull(false);
-    fullBtn.hidden = !any;
+    if (full && (body.hidden || sheetMode())) setFull(false);
+    setSheet(sheetMode() && open && any);
+    fullBtn.hidden = !any || sheetMode(); // a phone's open terminal is the sheet
     fullBtn.textContent = full ? (window.matchMedia("(max-width: 600px)").matches ? "Exit" : "Exit full screen") : "Full screen";
     fullBtn.title = full ? "Back to the page (Esc when the terminal doesn't have the keyboard)" : "Fill the window with the terminal";
     fullBtn.setAttribute("aria-pressed", String(full));
@@ -652,10 +686,47 @@ function createTerminalDrawer(root, opts = {}) {
     sizeTimer = setTimeout(syncSize, TERM_SIZE_DEBOUNCE_MS);
   }
 
+  // The sheet's handle: drag for a shorter (or full) sheet, tap or drag it
+  // down out of the way to hide it (sheetGesture).
+  function dragSheet(e) {
+    const startY = e.clientY;
+    const vv = window.visualViewport;
+    const vh = () => Math.round(vv ? vv.height : window.innerHeight);
+    const startH = root.getBoundingClientRect().height;
+    let endH = startH, moved = 0;
+    const move = (ev) => {
+      moved = Math.max(moved, Math.abs(ev.clientY - startY));
+      endH = startH + startY - ev.clientY;
+      root.style.setProperty("--term-sheet-h", `${Math.round(Math.max(48, Math.min(endH, vh())))}px`);
+    };
+    const done = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", done);
+      handle.removeEventListener("pointercancel", done);
+      const g = sheetGesture({ startH, endH, moved, vh: vh() });
+      if (g.hide) {
+        open = false;
+        render();
+        return;
+      }
+      sheetH = g.height;
+      try {
+        if (sheetH == null) localStorage.removeItem(heightKey + ".sheet");
+        else localStorage.setItem(heightKey + ".sheet", String(sheetH));
+      } catch {}
+      fitViewport();
+      syncSizeSoon();
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", done);
+    handle.addEventListener("pointercancel", done);
+  }
+
   handle.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
+    if (sheetOn) return dragSheet(e);
     const startY = e.clientY;
     const startH = outputEl.offsetHeight;
     document.body.classList.add("is-resizing-term");
@@ -674,6 +745,7 @@ function createTerminalDrawer(root, opts = {}) {
 
   // Double-click toggles between the default and the tallest height.
   handle.addEventListener("dblclick", () => {
+    if (sheetOn) return;
     const max = maxHeight();
     setHeight(outputEl.offsetHeight >= max - 1 ? TERM_HEIGHT_DEFAULT : max);
   });
@@ -693,7 +765,7 @@ function createTerminalDrawer(root, opts = {}) {
 
   // A smaller window takes room back from the drawer; a larger one gives
   // the stored height back.
-  window.addEventListener("resize", () => { if (!body.hidden) applyHeight(height); syncSizeSoon(); keepInViewSoon(); });
+  window.addEventListener("resize", () => { if (!body.hidden) applyHeight(height); render(); syncSizeSoon(); keepInViewSoon(); });
 
   function showScreen(screen) {
     lastScreen = screen;
@@ -1071,7 +1143,7 @@ function createTerminalDrawer(root, opts = {}) {
   function keepInView() {
     // The keyboard took rows from the output: keep the cursor among those left.
     if (document.activeElement === sink && !body.hidden) followCursor();
-    if (full || !coarse() || !typing() || body.hidden) return;
+    if (full || sheetOn || !coarse() || !typing() || body.hidden) return;
     const vv = window.visualViewport;
     const r = root.getBoundingClientRect();
     const dy = keyboardScroll({ top: r.top, bottom: r.bottom, vvTop: vv ? vv.offsetTop : 0, vvHeight: vv ? vv.height : window.innerHeight });
@@ -1089,13 +1161,33 @@ function createTerminalDrawer(root, opts = {}) {
   // prompt.
   function fitViewport() {
     const vv = window.visualViewport;
-    if (!full) {
+    if (!full && !sheetOn) {
       root.style.removeProperty("--term-vh");
       root.style.removeProperty("--term-vt");
+      root.style.removeProperty("--term-sheet-h");
+      document.documentElement.classList.remove("has-term-fullscreen");
       return;
     }
-    root.style.setProperty("--term-vh", `${Math.round(vv ? vv.height : window.innerHeight)}px`);
+    const vh = Math.round(vv ? vv.height : window.innerHeight);
+    root.style.setProperty("--term-vh", `${vh}px`);
     root.style.setProperty("--term-vt", `${Math.round(vv ? vv.offsetTop : 0)}px`);
+    const h = sheetHeight(sheetH, vh);
+    if (sheetOn) root.style.setProperty("--term-sheet-h", `${h}px`);
+    // The page behind can't scroll while it's covered.
+    document.documentElement.classList.toggle("has-term-fullscreen", full || (sheetOn && h >= vh));
+  }
+
+  // sheetMode: a phone (touch, narrow), where the open terminal is a sheet.
+  const sheetMode = () => coarse() && window.matchMedia("(max-width: 600px)").matches;
+  function setSheet(on) {
+    if (on === sheetOn) return;
+    sheetOn = on;
+    // The bar's height in the page (it may wrap), measured before it leaves.
+    if (on) placeholder.style.height = `${Math.round(root.querySelector(".term-drawer__bar").getBoundingClientRect().height)}px`;
+    root.classList.toggle("is-sheet", on);
+    placeholder.hidden = !on;
+    fitViewport();
+    syncSizeSoon();
   }
   function setFull(on) {
     if (on === full) return;
@@ -1178,5 +1270,5 @@ function createTerminalDrawer(root, opts = {}) {
 }
 
 if (typeof module === "object" && module.exports) {
-  module.exports = { termLinks, screenLinks, tuiTab, tuiInputPath, SINK_PAD, sinkInput, keyboardScroll, scrollToShow, fitFontSize, keepRows };
+  module.exports = { termLinks, screenLinks, tuiTab, tuiInputPath, SINK_PAD, sinkInput, keyboardScroll, scrollToShow, fitFontSize, keepRows, sheetGesture, sheetHeight, SHEET_MIN_PX };
 }

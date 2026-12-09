@@ -82,3 +82,29 @@ test("pages with a terminal let a phone keyboard resize the page", () => {
     assert.match(read(page), /<meta name="viewport" content="[^"]*interactive-widget=resizes-content/, page);
   }
 });
+
+// ── The phone's bottom sheet ──────────────────────────────────────────
+const { sheetGesture, sheetHeight, SHEET_MIN_PX } = require("../static/terminal.js");
+
+test("sheetGesture: a tap on the handle hides the sheet", () => {
+  assert.deepEqual(sheetGesture({ startH: 844, endH: 842, moved: 3, vh: 844 }), { hide: true });
+});
+
+test("sheetGesture: a drag sets the height, full height is remembered as full", () => {
+  assert.deepEqual(sheetGesture({ startH: 844, endH: 544, moved: 300, vh: 844 }), { hide: false, height: 544 });
+  // Dragged (back) to the top, or near it: full height, whatever the screen.
+  assert.deepEqual(sheetGesture({ startH: 544, endH: 830, moved: 286, vh: 844 }), { hide: false, height: null });
+  assert.deepEqual(sheetGesture({ startH: 544, endH: 900, moved: 356, vh: 844 }), { hide: false, height: null });
+});
+
+test("sheetGesture: dragged below the minimum hides it, keeping the height it had", () => {
+  assert.deepEqual(sheetGesture({ startH: 544, endH: SHEET_MIN_PX - 1, moved: 400, vh: 844 }), { hide: true });
+});
+
+test("sheetHeight: the stored height, never taller than what's visible above the keyboard", () => {
+  assert.equal(sheetHeight(null, 844), 844);
+  assert.equal(sheetHeight(544, 844), 544);
+  assert.equal(sheetHeight(544, 480), 480); // the keyboard is up
+  assert.equal(sheetHeight(100, 844), SHEET_MIN_PX); // an odd stored value
+  assert.equal(sheetHeight(null, 120), 120); // a tiny landscape view: all of it
+});
