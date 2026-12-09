@@ -327,13 +327,14 @@ function chatURL(windowID, starting) {
 // primary window comes back as 409 + choices — the TUI's switch / park+new /
 // concurrent menu — which we show and re-post with the picked mode.
 // opts.windowID starts next to that window's session instead (the server
-// works out its project and checkout).
+// works out its project and checkout); opts.url posts elsewhere with the
+// same answers (the /continue page's "Continue here").
 async function startSession(projectName, body, button, opts = {}) {
   const label = button ? button.textContent : "";
   if (button) { button.disabled = true; button.textContent = "Starting…"; }
-  const url = opts.windowID
+  const url = opts.url || (opts.windowID
     ? `/api/windows/${encodeURIComponent(opts.windowID)}/sessions`
-    : `/api/projects/${encodeURIComponent(projectName)}/sessions`;
+    : `/api/projects/${encodeURIComponent(projectName)}/sessions`);
   try {
     for (;;) {
       const res = await fetch(url, {

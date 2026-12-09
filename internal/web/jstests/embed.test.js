@@ -138,3 +138,28 @@ test("a parent whose token this machine refuses learns nothing and isn't kept", 
   assert.equal(parent.sent.length, 1, "only the initial mo-ready, no path");
   assert.equal(storage.getItem("mo.embed"), null, "nothing persisted");
 });
+
+// ask: a question to the shell ("which machines do you know?"), answered
+// only by the parent window from the origin that sent the token.
+test("ask waits for the shell's answer, from the shell only", async () => {
+  const { win, parent } = fakeWin({ routes: ticketRoute });
+  const e = createEmbed(win);
+  await win.dispatch("message", { source: win.parent, origin: SHELL, data: { type: "mo-auth", token: "T" } });
+  await e.ready;
+  const answer = e.ask("mo-machine-list");
+  await new Promise((r) => setTimeout(r, 0)); // it waits for the handshake first
+  assert.deepEqual(parent.sent.at(-1), { msg: { type: "mo-machine-list" }, target: SHELL });
+  // Not from the parent, or from another origin: ignored.
+  await win.dispatch("message", { source: {}, origin: SHELL, data: { type: "mo-machine-list", machines: [{ id: "evil" }] } });
+  await win.dispatch("message", { source: win.parent, origin: "https://evil.example", data: { type: "mo-machine-list", machines: [{ id: "evil" }] } });
+  await win.dispatch("message", { source: win.parent, origin: SHELL, data: { type: "mo-machine-list", machines: [{ id: "a", name: "gcp" }] } });
+  assert.deepEqual(await answer, { type: "mo-machine-list", machines: [{ id: "a", name: "gcp" }] });
+});
+
+test("ask gives up after a while, and outside a frame there's nobody to ask", async () => {
+  const { win } = fakeWin({ routes: ticketRoute });
+  const e = createEmbed(win);
+  await win.dispatch("message", { source: win.parent, origin: SHELL, data: { type: "mo-auth", token: "T" } });
+  assert.equal(await e.ask("mo-machine-list", 10), null);
+  assert.equal(await createEmbed(fakeWin({ embedded: false }).win).ask("mo-machine-list"), null);
+});

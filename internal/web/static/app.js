@@ -432,6 +432,62 @@ function renderTickets(tickets) {
   }
 }
 
+// ── Sync: sessions another machine handed to this one ──────────────────
+// The banner above Sessions (docs/plans/web-sync.md step 4): each one with
+// Continue (the /continue page) and Dismiss (on this device only).
+const HANDOFFS_DISMISSED = "mo.handoffs.dismissed";
+let syncFetchedAt = 0;
+
+function dismissedHandoffs() {
+  try {
+    const v = JSON.parse(localStorage.getItem(HANDOFFS_DISMISSED) || "[]");
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+async function pollSync() {
+  if (document.visibilityState !== "visible") return;
+  // The remote too every two minutes (the server allows one a minute).
+  const fetchRemote = Date.now() - syncFetchedAt >= 120000;
+  if (fetchRemote) syncFetchedAt = Date.now();
+  let view = null;
+  try {
+    view = await fetchJSON("/api/sync" + (fetchRemote ? "?fetch=1" : ""));
+  } catch {
+    view = null; // sync not set up, or this server has no sync: no banner
+  }
+  renderHandoffs(view);
+}
+
+function renderHandoffs(view) {
+  const box = document.getElementById("handoffs");
+  let raw = null;
+  try { raw = localStorage.getItem("mo.hub"); } catch {}
+  const names = Object.fromEntries(appMachines(raw, "").map((m) => [m.id, m.name]));
+  const pending = pendingHandoffs(view, dismissedHandoffs());
+  box.hidden = pending.length === 0;
+  box.replaceChildren(...pending.map((h) => {
+    const dismiss = el("button", { class: "link-btn", type: "button", text: "Dismiss", title: "Hide it on this device (it stays in the sync repo)" });
+    dismiss.addEventListener("click", () => {
+      try { localStorage.setItem(HANDOFFS_DISMISSED, JSON.stringify([...dismissedHandoffs(), h.key].slice(-50))); } catch {}
+      renderHandoffs(view);
+    });
+    return el("div", { class: "handoff" }, [
+      el("div", { class: "handoff__text" }, [
+        el("div", {}, [
+          el("span", { text: `${machineLabel(h, names)} handed you ` }),
+          el("span", { class: "handoff__title", text: h.title || "a session" }),
+        ]),
+        el("div", { class: "handoff__meta", text: `${h.branch ? `${h.project} · ${h.branch}` : h.project} · ${syncAge(h.handoffAt, Date.now())}` }),
+      ]),
+      el("a", { class: "btn btn--primary btn--small", href: h.href, text: "Continue" }),
+      dismiss,
+    ]);
+  }));
+}
+
 async function pollState() {
   try {
     const state = await fetchJSON("/api/state");
@@ -467,6 +523,8 @@ pollState();
 pollTickets();
 every(2000, pollState, { hiddenMs: 10000 }); // the tab icon follows it
 every(60000, pollProjects);
+pollSync();
+every(30000, pollSync);
 every(60000, pollTickets);
 
 // The home screen's terminals: the running mo TUI's own pane, then shells

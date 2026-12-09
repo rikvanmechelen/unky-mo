@@ -586,6 +586,22 @@ func (mr *MockSessionOpsMockRecorder) WindowExists(name any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WindowExists", reflect.TypeOf((*MockSessionOps)(nil).WindowExists), name)
 }
 
+// WorktreeFromRemote mocks base method.
+func (m *MockSessionOps) WorktreeFromRemote(projectPath, branch string) (string, string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WorktreeFromRemote", projectPath, branch)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(string)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// WorktreeFromRemote indicates an expected call of WorktreeFromRemote.
+func (mr *MockSessionOpsMockRecorder) WorktreeFromRemote(projectPath, branch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WorktreeFromRemote", reflect.TypeOf((*MockSessionOps)(nil).WorktreeFromRemote), projectPath, branch)
+}
+
 // MockGitFiles is a mock of GitFiles interface.
 type MockGitFiles struct {
 	ctrl     *gomock.Controller
@@ -1637,6 +1653,20 @@ func (m *MockSyncer) EXPECT() *MockSyncerMockRecorder {
 	return m.recorder
 }
 
+// ClearHandoff mocks base method.
+func (m *MockSyncer) ClearHandoff(syncName, sessionID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClearHandoff", syncName, sessionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ClearHandoff indicates an expected call of ClearHandoff.
+func (mr *MockSyncerMockRecorder) ClearHandoff(syncName, sessionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearHandoff", reflect.TypeOf((*MockSyncer)(nil).ClearHandoff), syncName, sessionID)
+}
+
 // Configured mocks base method.
 func (m *MockSyncer) Configured() bool {
 	m.ctrl.T.Helper()
@@ -1649,6 +1679,20 @@ func (m *MockSyncer) Configured() bool {
 func (mr *MockSyncerMockRecorder) Configured() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Configured", reflect.TypeOf((*MockSyncer)(nil).Configured))
+}
+
+// Handoff mocks base method.
+func (m *MockSyncer) Handoff(syncName, checkoutPath, sessionID, to string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Handoff", syncName, checkoutPath, sessionID, to)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Handoff indicates an expected call of Handoff.
+func (mr *MockSyncerMockRecorder) Handoff(syncName, checkoutPath, sessionID, to any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Handoff", reflect.TypeOf((*MockSyncer)(nil).Handoff), syncName, checkoutPath, sessionID, to)
 }
 
 // Hostname mocks base method.

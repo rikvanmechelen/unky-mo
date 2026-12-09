@@ -443,3 +443,31 @@ test("forwardDecision without this address: start before last", () => {
   hub = setStart(hub, null);
   assert.deepEqual(forwardDecision({ own: null, stay: false, found: { [OTHER]: "https://g:1" }, hub, origin: "https://x:1" }), { kind: "go", url: "https://g:1", id: OTHER });
 });
+
+// ── Continue on another machine (docs/plans/web-sync.md step 4) ─────────
+const { frameMessage, machineList } = require("../static/hub-model.js");
+
+test("frameMessage takes the frame's machine-list question and mo-open", () => {
+  const frame = {}, origin = "https://a:1";
+  const ev = (data) => ({ source: frame, origin, data });
+  assert.deepEqual(frameMessage(ev({ type: "mo-machine-list" }), frame, origin), { type: "mo-machine-list" });
+  assert.deepEqual(frameMessage(ev({ type: "mo-open", machine: OTHER, next: "/continue?name=a&session=b" }), frame, origin),
+    { type: "mo-open", machine: OTHER, next: "/continue?name=a&session=b" });
+  // A machine that isn't an id, or a next that isn't a path here: refused.
+  assert.equal(frameMessage(ev({ type: "mo-open", machine: "x", next: "/continue" }), frame, origin), null);
+  assert.equal(frameMessage(ev({ type: "mo-open", machine: OTHER, next: "https://evil.example/" }), frame, origin), null);
+  assert.equal(frameMessage(ev({ type: "mo-open", machine: OTHER, next: "//evil.example/" }), frame, origin), null);
+  assert.equal(frameMessage(ev({ type: "mo-open", machine: OTHER, next: "/hub" }), frame, origin), null);
+});
+
+test("machineList: the other machines, the last used first, by the name this device uses", () => {
+  let hub = learnMachine({ machines: {}, last: null }, { machine: ID, name: "laptop" }, "https://a:1", 1);
+  hub = learnMachine(hub, { machine: OTHER, name: "unky-mo" }, "https://g:1", 2);
+  const third = "abcdefabcdefabcdefabcdefabcdefab";
+  hub = learnMachine(hub, { machine: third, name: "desk" }, "https://d:1", 3);
+  const { renameMachine } = require("../static/hub-model.js");
+  hub = renameMachine(hub, OTHER, "GCP");
+  hub = { ...hub, last: OTHER };
+  assert.deepEqual(machineList(hub, ID), [{ id: OTHER, name: "GCP" }, { id: third, name: "desk" }]);
+  assert.deepEqual(machineList({ machines: {}, last: null }, ID), []);
+});

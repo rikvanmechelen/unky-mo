@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,5 +204,70 @@ func writeEntry(t *testing.T, key Key, syncDir, dirName string, meta SessionMeta
 	}
 	if err := EncryptFile(key, writeTmp(t, []byte(`{"x":1}`)), filepath.Join(dir, sessionFilename), adSession(dirName)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Two machines: the second pushes after the first without having pulled.
+// The push catches up with the remote and goes through, and both sessions
+// are in the repo.
+func TestPushCatchesUpWithTheRemote(t *testing.T) {
+	_, syncDir, checkout := multiFixture(t, "sess-aaaa1111", "sess-bbbb2222")
+	remote := strings.TrimSpace(gitOut(t, syncDir, "remote", "get-url", "origin"))
+	second := filepath.Join(t.TempDir(), "sync2")
+	if out, err := exec.Command("git", "clone", "-q", "-b", "main", remote, second).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v %s", err, out)
+	}
+	gitOut(t, second, "config", "user.email", "t@t")
+	gitOut(t, second, "config", "user.name", "t")
+
+	if err := Push("alpha", checkout, syncDir, "sess-aaaa1111"); err != nil {
+		t.Fatalf("first machine: %v", err)
+	}
+	if err := Push("alpha", checkout, second, "sess-bbbb2222"); err != nil {
+		t.Fatalf("second machine, behind the remote: %v", err)
+	}
+	if err := gitRun(syncDir, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionIDs(t, syncDir, "alpha"); len(got) != 2 {
+		t.Errorf("want both sessions in the repo, got %v", got)
+	}
+}
+
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+	return string(out)
+}
+
+// The same session pushed from two machines (continued on one, then back on
+// the other): the push being made now wins, it doesn't fail.
+func TestPushOfTheSameSessionFromTwoMachinesTheLastWins(t *testing.T) {
+	_, syncDir, checkout := multiFixture(t, "sess-aaaa1111")
+	remote := strings.TrimSpace(gitOut(t, syncDir, "remote", "get-url", "origin"))
+	second := filepath.Join(t.TempDir(), "sync2")
+	if out, err := exec.Command("git", "clone", "-q", "-b", "main", remote, second).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v %s", err, out)
+	}
+	gitOut(t, second, "config", "user.email", "t@t")
+	gitOut(t, second, "config", "user.name", "t")
+
+	if err := PushWith("alpha", checkout, syncDir, "sess-aaaa1111", PushOptions{HandoffTo: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PushWith("alpha", checkout, second, "sess-aaaa1111", PushOptions{HandoffTo: "second"}); err != nil {
+		t.Fatalf("the later push of the same session: %v", err)
+	}
+	if err := gitRun(syncDir, "pull"); err != nil {
+		t.Fatal(err)
+	}
+	if got := sessionIDs(t, syncDir, "alpha")["sess-aaaa1111"].HandoffTo; got != "second" {
+		t.Errorf("hand-off = %q, want the later push's", got)
+	}
+	if out := gitOut(t, second, "status", "--porcelain"); out != "" {
+		t.Errorf("second clone left dirty: %s", out)
 	}
 }

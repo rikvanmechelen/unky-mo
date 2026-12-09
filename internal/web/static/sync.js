@@ -71,6 +71,52 @@ function syncOthers(view, now) {
   }));
 }
 
+// ── Continue on another machine (docs/plans/web-sync.md step 4) ──────
+
+const isMachineIDText = (s) => typeof s === "string" && /^[0-9a-f]{32}$/.test(s);
+
+// appMachines reads the launcher's machine list (localStorage "mo.hub",
+// readable when this page shares the launcher's origin): the machines
+// other than `except`, the last used first, named as this device calls
+// them.
+function appMachines(raw, except) {
+  let hub;
+  try {
+    hub = JSON.parse(raw || "null");
+  } catch {
+    return [];
+  }
+  const machines = (hub && typeof hub.machines === "object" && hub.machines) || {};
+  return Object.keys(machines)
+    .filter((id) => isMachineIDText(id) && id !== except)
+    .map((id) => ({ id, name: String(machines[id].alias || machines[id].name || id.slice(0, 8)) }))
+    .sort((a, b) => (b.id === hub.last) - (a.id === hub.last) || a.name.localeCompare(b.name));
+}
+
+// machineLabel names the machine that pushed an entry: the launcher's name
+// for its id when this device knows it, else its hostname.
+function machineLabel(entry, names) {
+  return (entry.machine && names && names[entry.machine]) || entry.host || "another machine";
+}
+
+// continueHref is the /continue page for a synced session.
+function continueHref(name, sessionId) {
+  return `/continue?${new URLSearchParams({ name, session: sessionId })}`;
+}
+
+// pendingHandoffs: sessions another machine handed to this one (GET
+// /api/sync's machine), not running here yet, not dismissed on this
+// device (keys "<session>|<handoffAt>"), newest first.
+function pendingHandoffs(view, dismissed) {
+  if (!view || !view.machine) return [];
+  const gone = new Set(dismissed || []);
+  return (view.entries || [])
+    .filter((e) => e.handoffTo === view.machine && !e.windowId)
+    .map((e) => ({ ...e, key: `${e.sessionId}|${e.handoffAt}`, href: continueHref(e.name, e.sessionId) }))
+    .filter((e) => !gone.has(e.key))
+    .sort((a, b) => Date.parse(b.handoffAt || 0) - Date.parse(a.handoffAt || 0));
+}
+
 // syncIcon: two arrows, up and down (the TUI's ⇅), drawn so every font
 // shows it.
 function syncIcon() {
@@ -185,6 +231,12 @@ function createSyncPanel(root, { onRail } = {}) {
       ]);
       if (h.action === "push") row.append(button(h.label, () => act(h.label, "POST", base()), h.state === "current"));
       parts.push(row);
+      if (view.live) {
+        const cont = button("Continue on…", continueOn, true);
+        cont.classList.add("sync-panel__continue");
+        cont.title = "Sync this session and pick it up on another machine";
+        parts.push(cont);
+      }
       const others = syncOthers(view, now);
       if (others.length) {
         parts.push(el("div", { class: "sync-panel__sub", text: "Other sessions of this checkout" }));
@@ -207,6 +259,68 @@ function createSyncPanel(root, { onRail } = {}) {
     }
     if (error) parts.push(el("p", { class: "sync-panel__error", text: error }));
     root.replaceChildren(...parts);
+  }
+
+  // continueOn: "Continue on…". Pick a machine the app knows (the
+  // launcher's list: read here when this page shares its origin, asked of
+  // the installed app's shell when framed), keep or stop the session here,
+  // push it with a hand-off, and open that machine at /continue (through
+  // the launcher, which finds its address and sign-in).
+  async function continueOn() {
+    const framed = typeof moEmbed === "object" && moEmbed && moEmbed.embedded;
+    let machines = [];
+    if (framed) {
+      const answer = await moEmbed.ask("mo-machine-list");
+      machines = (answer && Array.isArray(answer.machines) ? answer.machines : [])
+        .filter((m) => m && isMachineIDText(m.id) && m.id !== view.machine)
+        .map((m) => ({ id: m.id, name: String(m.name || m.id.slice(0, 8)) }));
+    } else {
+      let raw = null;
+      try { raw = localStorage.getItem("mo.hub"); } catch {}
+      machines = appMachines(raw, view.machine);
+    }
+    if (!machines.length) {
+      await showDialog({
+        title: "No other machines yet",
+        text: "This app doesn't know another machine. Add one from Machines (the chip at the top of the page), then come back.",
+        actions: [{ label: "OK" }],
+      });
+      return;
+    }
+    const target = await showDialog({
+      title: "Continue on…",
+      text: "The session is synced, then opens on the machine you pick.",
+      actions: [...machines.map((m) => ({ label: m.name, value: m.id })), { label: "Cancel" }],
+    });
+    if (!target) return;
+    const name = machines.find((m) => m.id === target).name;
+    const how = await showDialog({
+      title: `Continue on ${name}?`,
+      text: "Running it on both machines makes two copies that drift apart. Keep it running here only to look at it there.",
+      actions: [{ label: "Cancel" }, { label: "Keep it running here", value: "keep" }, { label: "Stop it here and continue", value: "stop" }],
+    });
+    if (!how) return;
+    const id = windowID;
+    busy = "Continue on…";
+    error = "";
+    render();
+    let next;
+    try {
+      next = (await call("POST", base() + "/continue", { machine: target })).next;
+    } catch (err) {
+      busy = false;
+      error = err.message;
+      render();
+      return;
+    }
+    if (how === "stop") {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => null);
+      if (!res || !res.ok) error = "It's synced, but stopping it here didn't work: stop it yourself.";
+    }
+    busy = false;
+    render();
+    if (framed) moEmbed.post({ type: "mo-open", machine: target, next });
+    else location.href = `/hub?${new URLSearchParams({ machine: target, next })}`;
   }
 
   setInterval(() => refresh(false), SYNC_POLL_MS);
@@ -233,5 +347,5 @@ function createSyncPanel(root, { onRail } = {}) {
 }
 
 if (typeof module === "object" && module.exports) {
-  module.exports = { syncRail, syncHeadline, syncOthers, syncAge };
+  module.exports = { syncRail, syncHeadline, syncOthers, syncAge, appMachines, machineLabel, pendingHandoffs };
 }

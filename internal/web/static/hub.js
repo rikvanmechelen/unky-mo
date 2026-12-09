@@ -455,8 +455,31 @@
       case "mo-lost":
         relocate();
         break;
+      case "mo-machine-list":
+        // "Continue on…" in the frame: the machines this app knows, named
+        // as this device calls them. Nothing secret: names and ids.
+        frame.contentWindow.postMessage({ type: "mo-machine-list", machines: machineList(hub, id) }, frameOrigin);
+        break;
+      case "mo-open":
+        continueOn(m.machine, m.next);
+        break;
     }
   });
+
+  // continueOn opens a machine at a page ("Continue on…" from the frame):
+  // found as usual, then framed or opened there.
+  async function continueOn(id, next) {
+    if (!hub.machines[id]) return;
+    closeFrame();
+    const name = nameOf(id);
+    setStatus(`Opening ${name}…`);
+    let url = found[id];
+    if (!url) url = await search(id);
+    if (url) return openMachine(id, url, next);
+    const at = signinURL(id);
+    if (at) return needsSignin(name, at, next);
+    setStatus(`${name} doesn't answer on this network. Its dashboard will offer the session when you open it.`);
+  }
 
   async function findAll() {
     const ids = Object.keys(hub.machines);

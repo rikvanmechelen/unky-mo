@@ -1,0 +1,260 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+
+	moSync "github.com/rvanmech/unky-mo/internal/sync"
+	"github.com/rvanmech/unky-mo/internal/tmux"
+)
+
+// Continue a session on another machine (docs/plans/web-sync.md step 4).
+// Leaving: the session is pushed with a hand-off naming the target machine
+// (handleContinueOn), then the browser goes there through the launcher.
+// Arriving: /continue shows what will happen (handleContinuePreview), and
+// "Continue here" finds or makes the checkout, pulls, clears the hand-off
+// and resumes (handleContinueHere). The hand-off lives in the synced
+// session, so the target's dashboard offers it even when the browser never
+// got there.
+
+// handleContinueOn pushes the window's live session with a hand-off to the
+// machine named, and answers the page to open there.
+func (s *Server) handleContinueOn(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Machine string `json:"machine"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxSmallBody)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err))
+		return
+	}
+	if !isHexID(req.Machine) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("not a machine id"))
+		return
+	}
+	if req.Machine == s.machineID() {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("that's this machine"))
+		return
+	}
+	row, ok := s.windowRow(r.PathValue("windowID"))
+	if !ok || row.Path == "" {
+		writeError(w, http.StatusNotFound, fmt.Errorf("no window %s", r.PathValue("windowID")))
+		return
+	}
+	if !s.deps.Sync.Configured() {
+		writeError(w, http.StatusConflict, fmt.Errorf("sync isn't set up on this machine: run mo sync init <repo>"))
+		return
+	}
+	if row.SessionID == "" {
+		writeError(w, http.StatusConflict, fmt.Errorf("no session in this window to continue elsewhere"))
+		return
+	}
+	if !s.sync.busy.TryLock() {
+		writeError(w, http.StatusConflict, fmt.Errorf("a sync is running; try again in a moment"))
+		return
+	}
+	defer s.sync.busy.Unlock()
+	name := tmux.SyncName(row.WindowName)
+	if err := s.deps.Sync.Handoff(name, row.Path, row.SessionID, req.Machine); err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, map[string]string{"next": continuePath(name, row.SessionID)})
+}
+
+// continuePath is the /continue page for a synced session.
+func continuePath(name, sessionID string) string {
+	return "/continue?" + url.Values{"name": {name}, "session": {sessionID}}.Encode()
+}
+
+// syncEntry finds one synced session in a listing, with where it stands
+// here (syncEntries).
+func (s *Server) syncEntry(metas []moSync.SessionMeta, name, sessionID string) (syncEntryView, bool) {
+	if name == "" || sessionID == "" {
+		return syncEntryView{}, false
+	}
+	for _, e := range s.syncEntries(metas) {
+		if e.Name == name && e.SessionID == sessionID {
+			return e, true
+		}
+	}
+	return syncEntryView{}, false
+}
+
+// projectPath is the path of a project configured on this machine.
+func (s *Server) projectPath(name string) (string, bool) {
+	if s.deps.Projects == nil {
+		return "", false
+	}
+	projects, err := s.deps.Projects.LoadProjects()
+	if err != nil {
+		return "", false
+	}
+	for _, p := range projects {
+		if p.Name == name {
+			return p.Path, true
+		}
+	}
+	return "", false
+}
+
+// handleContinuePreview is GET /api/sync/continue?name=&session=: what
+// "Continue here" would do, for the /continue page. It always looks in the
+// sync repo first (unless a push or pull is running).
+func (s *Server) handleContinuePreview(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil {
+		http.NotFound(w, r)
+		return
+	}
+	type preview struct {
+		Configured  bool          `json:"configured"`
+		Entry       syncEntryView `json:"entry"`
+		Project     bool          `json:"project"`     // the project exists here
+		Checkout    string        `json:"checkout"`    // its checkout here, "" when none
+		NewWorktree bool          `json:"newWorktree"` // continuing makes a worktree
+		FetchError  string        `json:"fetchError,omitempty"`
+	}
+	if !s.deps.Sync.Configured() {
+		writeJSON(w, preview{})
+		return
+	}
+	metas, fetchErr, err := s.listSync(true, true)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	q := r.URL.Query()
+	e, ok := s.syncEntry(metas, q.Get("name"), q.Get("session"))
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Errorf("no synced session %q for %q", q.Get("session"), q.Get("name")))
+		return
+	}
+	_, known := s.projectPath(e.Project)
+	writeJSON(w, preview{
+		Configured: true, Entry: e, Project: known, Checkout: e.path,
+		NewWorktree: known && !e.Here && e.Branch != "", FetchError: fetchErr,
+	})
+}
+
+// handleContinueHere is POST /api/sync/continue {name, sessionId, mode,
+// agent}: continue a synced session on this machine. The session must be
+// in the listing and its project here; the checkout is found, or a
+// worktree made from the remote; the session is pulled unless the copy
+// here is as new or newer; a hand-off to this machine is cleared; then it
+// resumes through the usual launch (its busy-window 409 and choices). A
+// failure after the worktree exists leaves it.
+func (s *Server) handleContinueHere(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Name      string `json:"name"`
+		SessionID string `json:"sessionId"`
+		Mode      string `json:"mode"`
+		Agent     string `json:"agent"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxSmallBody)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err))
+		return
+	}
+	// The launch checks the id too, but only after the worktree, the pull
+	// and the hand-off: refuse first, so a refusal changes nothing.
+	if !sessionIDPattern.MatchString(req.SessionID) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid session id"))
+		return
+	}
+	if !s.deps.Sync.Configured() {
+		writeError(w, http.StatusConflict, fmt.Errorf("sync isn't set up on this machine"))
+		return
+	}
+	metas, _, err := s.syncSessions(false)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	e, ok := s.syncEntry(metas, req.Name, req.SessionID)
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Errorf("no synced session %q for %q", req.SessionID, req.Name))
+		return
+	}
+	projPath, known := s.projectPath(e.Project)
+	if !known {
+		writeError(w, http.StatusNotFound, fmt.Errorf("%s isn't a project on this machine", e.Project))
+		return
+	}
+	if e.WindowID != "" {
+		// Already running here: just its window.
+		s.respondWindow(w, e.WindowID, false)
+		return
+	}
+
+	checkout, branch := e.path, e.Branch
+	if !e.Here {
+		if branch == "" {
+			writeError(w, http.StatusNotFound, fmt.Errorf("no checkout of %s here", e.Project))
+			return
+		}
+		wtPath, _, err := s.deps.Sessions.WorktreeFromRemote(projPath, branch)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Errorf("couldn't make a worktree for %s: %w", branch, err))
+			return
+		}
+		checkout = wtPath
+	}
+	if branch == "" {
+		// The main checkout: launch names it by its branch.
+		if b, ok := s.mainBranch(projPath); ok {
+			branch = b
+		}
+	}
+
+	// Pull unless the copy here is as new (current) or newer (ahead).
+	if !e.Here || e.State == "behind" {
+		if !s.sync.busy.TryLock() {
+			writeError(w, http.StatusConflict, fmt.Errorf("a sync is running; try again in a moment"))
+			return
+		}
+		err := s.deps.Sync.Pull(e.Name, e.SessionID, checkout)
+		s.sync.busy.Unlock()
+		if err != nil {
+			code := http.StatusBadGateway
+			if errors.Is(err, moSync.ErrLocalNewer) {
+				code = http.StatusConflict
+			}
+			writeError(w, code, err)
+			return
+		}
+	}
+	if e.HandoffTo != "" && e.HandoffTo == s.machineID() {
+		if s.sync.busy.TryLock() {
+			_ = s.deps.Sync.ClearHandoff(e.Name, e.SessionID) // best effort: a stale banner is harmless
+			s.sync.busy.Unlock()
+		}
+	}
+	s.launch(w, e.Project, projPath, launchRequest{Branch: branch, ResumeID: e.SessionID, Mode: req.Mode, Agent: req.Agent, CheckoutOnly: true})
+}
+
+// mainBranch is the branch checked out in a project's main checkout.
+func (s *Server) mainBranch(projPath string) (string, bool) {
+	if s.deps.Worktrees == nil {
+		return "", false
+	}
+	branches, err := s.deps.Worktrees.ListBranches(projPath)
+	if err != nil {
+		return "", false
+	}
+	for _, b := range branches {
+		if b.IsMain {
+			return b.Name, true
+		}
+	}
+	return "", false
+}

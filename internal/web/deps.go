@@ -99,6 +99,10 @@ type SessionOps interface {
 	LaunchSibling(p ops.SiblingParams) (*ops.LaunchResult, error)
 	ParkAndLaunch(p ops.ParkParams) (*ops.LaunchResult, error)
 	CreateWorktreeAndLaunch(p ops.WorktreeParams) (*ops.WorktreeResult, error)
+	// WorktreeFromRemote creates a worktree for branch at what origin has
+	// (ops.WorktreeFromRemote): "continue here" for a branch with no
+	// checkout on this machine. warning: the fetch or reset didn't work.
+	WorktreeFromRemote(projectPath, branch string) (path, warning string, err error)
 	StopSessions(sessions []claude.Session) int
 	CleanupWorktree(p ops.CleanupParams) (*ops.CleanupResult, error)
 	LiftSessionToWorktree(p ops.LiftParams) (*ops.LiftResult, error)
@@ -251,6 +255,11 @@ type Syncer interface {
 	// (a network call).
 	Sessions(fetch bool) ([]moSync.SessionMeta, error)
 	Push(syncName, checkoutPath, sessionID string) error
+	// Handoff pushes the session asking machine `to` (an id) to continue
+	// it ("Continue on…"); ClearHandoff drops that request once the target
+	// has the session.
+	Handoff(syncName, checkoutPath, sessionID, to string) error
+	ClearHandoff(syncName, sessionID string) error
 	// Pull fetches one listed session into checkoutPath's transcripts;
 	// moSync.ErrLocalNewer when the copy here changed after the push.
 	Pull(syncName, sessionID, checkoutPath string) error
@@ -260,10 +269,13 @@ type Syncer interface {
 	Hostname() string
 }
 
-type realSyncer struct{ dir string }
+type realSyncer struct{ dir, machine string }
 
-// NewSyncer is the Syncer over the default sync repo.
-func NewSyncer() Syncer { return realSyncer{dir: moSync.DefaultSyncDir()} }
+// NewSyncer is the Syncer over the default sync repo; machine (this
+// machine's id) goes into every push, so other machines can name it.
+func NewSyncer(machine string) Syncer {
+	return realSyncer{dir: moSync.DefaultSyncDir(), machine: machine}
+}
 
 func (r realSyncer) Configured() bool { return moSync.IsConfigured(r.dir) }
 
@@ -275,7 +287,15 @@ func (r realSyncer) Sessions(fetch bool) ([]moSync.SessionMeta, error) {
 }
 
 func (r realSyncer) Push(syncName, checkoutPath, sessionID string) error {
-	return moSync.Push(syncName, checkoutPath, r.dir, sessionID)
+	return moSync.PushWith(syncName, checkoutPath, r.dir, sessionID, moSync.PushOptions{Machine: r.machine})
+}
+
+func (r realSyncer) Handoff(syncName, checkoutPath, sessionID, to string) error {
+	return moSync.PushWith(syncName, checkoutPath, r.dir, sessionID, moSync.PushOptions{Machine: r.machine, HandoffTo: to})
+}
+
+func (r realSyncer) ClearHandoff(syncName, sessionID string) error {
+	return moSync.ClearHandoff(r.dir, syncName, sessionID)
 }
 
 func (r realSyncer) Pull(syncName, sessionID, checkoutPath string) error {
@@ -552,6 +572,10 @@ func (r realSessionOps) ParkAndLaunch(p ops.ParkParams) (*ops.LaunchResult, erro
 
 func (r realSessionOps) CreateWorktreeAndLaunch(p ops.WorktreeParams) (*ops.WorktreeResult, error) {
 	return ops.CreateWorktreeAndLaunch(r.ctx, p)
+}
+
+func (r realSessionOps) WorktreeFromRemote(projectPath, branch string) (string, string, error) {
+	return ops.WorktreeFromRemote(r.ctx, projectPath, branch)
 }
 
 func (r realSessionOps) StopSessions(sessions []claude.Session) int {

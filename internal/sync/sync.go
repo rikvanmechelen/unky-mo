@@ -26,6 +26,22 @@ type SessionMeta struct {
 	ProjectName string    `json:"project_name"`
 	Hostname    string    `json:"hostname"`
 	PushedAt    time.Time `json:"pushed_at"`
+	// Machine is the pushing machine's id (mo web's machine-id), so the
+	// app can name it as its launcher does. Optional: older versions
+	// don't write it, and ignore it.
+	Machine string `json:"machine,omitempty"`
+	// HandoffTo asks that machine (its id) to continue the session; set by
+	// "Continue on…", cleared by the next push and by the target once it
+	// has pulled it (ClearHandoff).
+	HandoffTo string    `json:"handoff_to,omitempty"`
+	HandoffAt time.Time `json:"handoff_at,omitzero"`
+}
+
+// PushOptions are a push's optional extras: the pushing machine's id, and
+// the machine asked to continue the session (a hand-off).
+type PushOptions struct {
+	Machine   string
+	HandoffTo string
 }
 
 const (
@@ -72,6 +88,11 @@ func Init(repoURL, syncDir string) error {
 // sessions directory — callers are responsible for resolving which session
 // they mean (live session for the window, an explicit --session flag, etc.).
 func Push(projectName, projectPath, syncDir, sessionID string) error {
+	return PushWith(projectName, projectPath, syncDir, sessionID, PushOptions{})
+}
+
+// PushWith is Push with the pushing machine's id and an optional hand-off.
+func PushWith(projectName, projectPath, syncDir, sessionID string, o PushOptions) error {
 	if sessionID == "" {
 		return fmt.Errorf("session id required")
 	}
@@ -108,6 +129,11 @@ func Push(projectName, projectPath, syncDir, sessionID string) error {
 		ProjectName: projectName,
 		Hostname:    hostname,
 		PushedAt:    time.Now(),
+		Machine:     o.Machine,
+		HandoffTo:   o.HandoffTo,
+	}
+	if o.HandoffTo != "" {
+		meta.HandoffAt = meta.PushedAt
 	}
 	if err := writeMeta(key, projectDir, dirHash, meta); err != nil {
 		return err
@@ -132,21 +158,7 @@ func Push(projectName, projectPath, syncDir, sessionID string) error {
 		os.Remove(filepath.Join(projectDir, e.Name()))
 	}
 
-	// Generic commit message so the commit log doesn't leak project names.
-	if err := gitRun(syncDir, "add", "-A"); err != nil {
-		return fmt.Errorf("git add: %w", err)
-	}
-	if err := gitRun(syncDir, "commit", "-m", "sync update"); err != nil {
-		if !strings.Contains(err.Error(), "nothing to commit") {
-			return fmt.Errorf("git commit: %w", err)
-		}
-		fmt.Println("No changes to sync")
-		return nil
-	}
-	if err := gitRun(syncDir, "push"); err != nil {
-		return fmt.Errorf("git push: %w", err)
-	}
-	return nil
+	return commitAndPush(syncDir)
 }
 
 // Pull fetches a checkout's newest synced session (by push time) into the
@@ -183,6 +195,75 @@ func PullSession(syncDir, projectName, sessionID, localProjectPath string) (*Ses
 		}
 	}
 	return nil, fmt.Errorf("no synced session %s for %s", sessionID, projectName)
+}
+
+// ClearHandoff drops a session's hand-off once its target has it: the
+// metadata is rewritten without it (the push time and the rest stay),
+// committed and pushed. Nothing to clear is fine.
+func ClearHandoff(syncDir, projectName, sessionID string) error {
+	key, entries, err := fetchEntries(syncDir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.meta.ProjectName != projectName || e.meta.SessionID != sessionID {
+			continue
+		}
+		if e.meta.HandoffTo == "" {
+			return nil
+		}
+		meta := e.meta
+		meta.HandoffTo, meta.HandoffAt = "", time.Time{}
+		if err := writeMeta(key, filepath.Join(syncDir, e.dir), e.dir, meta); err != nil {
+			return err
+		}
+		return commitAndPush(syncDir)
+	}
+	return fmt.Errorf("no synced session %s for %s", sessionID, projectName)
+}
+
+// commitAndPush commits the sync repo's changes (a generic message: the
+// log names no projects) and pushes them. When another machine pushed in
+// the meantime, the commit is rebased on the remote and pushed again. Each
+// session has a directory of its own, so the only conflicts are on the
+// same session (pushed here and there, or its hand-off cleared there), and
+// this push, the newest, wins.
+func commitAndPush(syncDir string) error {
+	if err := gitRun(syncDir, "add", "-A"); err != nil {
+		return fmt.Errorf("git add: %w", err)
+	}
+	if err := gitRun(syncDir, "commit", "-m", "sync update"); err != nil {
+		if strings.Contains(err.Error(), "nothing to commit") {
+			return nil
+		}
+		return fmt.Errorf("git commit: %w", err)
+	}
+	err := gitRun(syncDir, "push")
+	if err == nil {
+		return nil
+	}
+	if !behindRemote(err) {
+		return fmt.Errorf("git push: %w", err)
+	}
+	// -X theirs: in a rebase "theirs" is the commits being replayed, this
+	// machine's. The push being made now is the newest intent for its
+	// session (continued here after another machine had it), so it wins
+	// over the remote's copy of the same files.
+	if err := gitRun(syncDir, "pull", "--rebase", "-X", "theirs"); err != nil {
+		_ = gitRun(syncDir, "rebase", "--abort")
+		return fmt.Errorf("couldn't catch up with the sync repo: %w", err)
+	}
+	if err := gitRun(syncDir, "push"); err != nil {
+		return fmt.Errorf("git push: %w", err)
+	}
+	return nil
+}
+
+// behindRemote: a push was refused because the remote has commits this
+// clone doesn't.
+func behindRemote(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "fetch first") || strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "[rejected]")
 }
 
 // fetchEntries pulls the sync repo and reads every entry.

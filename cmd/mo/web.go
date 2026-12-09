@@ -57,7 +57,6 @@ func webCmd() *cobra.Command {
 				Calls:         web.NewCallGrapher(moexec.DefaultCommander),
 				Scope:         web.NewScopeChecker(moexec.DefaultCommander),
 				Terminals:     web.NewTerminals(tmuxClient, cfg.SocketPath),
-				Sync:          web.NewSyncer(),
 				ClaudePane:    web.NewClaudePane(tmuxClient),
 				Shells:        web.NewShells(),
 				Subagents:     claude.NewSubagentReader(),
@@ -138,6 +137,7 @@ func webCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			deps.Sync = web.NewSyncer(machine)
 			deps.Hub = &web.HubInfo{
 				Machine: machine,
 				Name:    name,

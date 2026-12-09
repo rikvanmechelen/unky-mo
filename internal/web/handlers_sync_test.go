@@ -16,11 +16,11 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-// Window @7 runs session "live-1" in the worktree unky-mo@feat/login; its
+// Window @7 runs session "aaaaaaaa-1111-0000-0000-000000000001" in the worktree unky-mo@feat/login; its
 // sync name is "unky-mo@feat/login" (from the window name, like the
 // sidebar's). Window @8 has no session.
 var (
-	syncWindow   = state.ProjectState{Name: "unky-mo", Parent: "unky-mo", WindowName: "unky-mo@feat/login [Fix login]", WindowID: "@7", SessionID: "live-1", Path: "/ws/unky-mo.worktrees/feat-login", Status: "idle"}
+	syncWindow   = state.ProjectState{Name: "unky-mo", Parent: "unky-mo", WindowName: "unky-mo@feat/login [Fix login]", WindowID: "@7", SessionID: "aaaaaaaa-1111-0000-0000-000000000001", Path: "/ws/unky-mo.worktrees/feat-login", Status: "idle"}
 	syncNoSess   = state.ProjectState{Name: "unky-mo", WindowName: "unky-mo", WindowID: "@8", Path: "/ws/unky-mo", Status: "none"}
 	syncPushedAt = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 )
@@ -83,16 +83,16 @@ func TestSyncStates(t *testing.T) {
 		live     string               // want the live session's state
 		sessions map[string]string    // want each listed session's state
 	}{
-		{"current", []moSync.SessionMeta{meta("live-1", name, "laptop", syncPushedAt)},
-			map[string]time.Time{"live-1": syncPushedAt.Add(-time.Minute)}, "current", map[string]string{"live-1": "current"}},
-		{"ahead", []moSync.SessionMeta{meta("live-1", name, "laptop", syncPushedAt)},
-			map[string]time.Time{"live-1": syncPushedAt.Add(time.Hour)}, "ahead", map[string]string{"live-1": "ahead"}},
-		{"behind: pushed elsewhere after the local copy", []moSync.SessionMeta{meta("live-1", name, "gcp", syncPushedAt)},
-			map[string]time.Time{"live-1": syncPushedAt.Add(-time.Hour)}, "behind", map[string]string{"live-1": "behind"}},
-		{"pulled: stamped with the push", []moSync.SessionMeta{meta("live-1", name, "gcp", syncPushedAt)},
-			map[string]time.Time{"live-1": syncPushedAt}, "current", map[string]string{"live-1": "current"}},
+		{"current", []moSync.SessionMeta{meta("aaaaaaaa-1111-0000-0000-000000000001", name, "laptop", syncPushedAt)},
+			map[string]time.Time{"aaaaaaaa-1111-0000-0000-000000000001": syncPushedAt.Add(-time.Minute)}, "current", map[string]string{"aaaaaaaa-1111-0000-0000-000000000001": "current"}},
+		{"ahead", []moSync.SessionMeta{meta("aaaaaaaa-1111-0000-0000-000000000001", name, "laptop", syncPushedAt)},
+			map[string]time.Time{"aaaaaaaa-1111-0000-0000-000000000001": syncPushedAt.Add(time.Hour)}, "ahead", map[string]string{"aaaaaaaa-1111-0000-0000-000000000001": "ahead"}},
+		{"behind: pushed elsewhere after the local copy", []moSync.SessionMeta{meta("aaaaaaaa-1111-0000-0000-000000000001", name, "gcp", syncPushedAt)},
+			map[string]time.Time{"aaaaaaaa-1111-0000-0000-000000000001": syncPushedAt.Add(-time.Hour)}, "behind", map[string]string{"aaaaaaaa-1111-0000-0000-000000000001": "behind"}},
+		{"pulled: stamped with the push", []moSync.SessionMeta{meta("aaaaaaaa-1111-0000-0000-000000000001", name, "gcp", syncPushedAt)},
+			map[string]time.Time{"aaaaaaaa-1111-0000-0000-000000000001": syncPushedAt}, "current", map[string]string{"aaaaaaaa-1111-0000-0000-000000000001": "current"}},
 		{"unsynced live, another one waiting", []moSync.SessionMeta{meta("other-2", name, "gcp", syncPushedAt), meta("x-3", "unky-mo", "gcp", syncPushedAt)},
-			map[string]time.Time{"live-1": syncPushedAt}, "unsynced", map[string]string{"other-2": "behind"}},
+			map[string]time.Time{"aaaaaaaa-1111-0000-0000-000000000001": syncPushedAt}, "unsynced", map[string]string{"other-2": "behind"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -106,13 +106,13 @@ func TestSyncStates(t *testing.T) {
 			if !b.Configured || b.Name != name {
 				t.Errorf("configured %v name %q", b.Configured, b.Name)
 			}
-			if b.Live == nil || b.Live.SessionID != "live-1" || b.Live.State != c.live {
+			if b.Live == nil || b.Live.SessionID != "aaaaaaaa-1111-0000-0000-000000000001" || b.Live.State != c.live {
 				t.Errorf("live = %+v, want state %s", b.Live, c.live)
 			}
 			got := map[string]string{}
 			for _, s := range b.Sessions {
 				got[s.SessionID] = s.State
-				if s.Live != (s.SessionID == "live-1") {
+				if s.Live != (s.SessionID == "aaaaaaaa-1111-0000-0000-000000000001") {
 					t.Errorf("%s: live %v", s.SessionID, s.Live)
 				}
 			}
@@ -158,7 +158,7 @@ func TestSyncNotConfigured(t *testing.T) {
 // the state row; nothing the browser names.
 func TestSyncPush(t *testing.T) {
 	srv, sy := syncFixture(t)
-	sy.EXPECT().Push("unky-mo@feat/login", syncWindow.Path, "live-1").Return(nil)
+	sy.EXPECT().Push("unky-mo@feat/login", syncWindow.Path, "aaaaaaaa-1111-0000-0000-000000000001").Return(nil)
 	if rec := do(t, srv, http.MethodPost, "/api/sessions/@7/sync", `{"sessionId":"evil"}`); rec.Code != http.StatusOK {
 		t.Errorf("got %d %s", rec.Code, rec.Body)
 	}
@@ -234,8 +234,8 @@ func TestSyncOneAtATime(t *testing.T) {
 // to that transcript. (No Pull call.)
 func TestSyncPullRefusesTheLiveSession(t *testing.T) {
 	srv, sy := syncFixture(t)
-	sy.EXPECT().Sessions(false).Return([]moSync.SessionMeta{meta("live-1", "unky-mo@feat/login", "gcp", syncPushedAt)}, nil).AnyTimes()
-	if rec := do(t, srv, http.MethodPost, "/api/sessions/@7/sync/pull", `{"sessionId":"live-1"}`); rec.Code != http.StatusConflict {
+	sy.EXPECT().Sessions(false).Return([]moSync.SessionMeta{meta("aaaaaaaa-1111-0000-0000-000000000001", "unky-mo@feat/login", "gcp", syncPushedAt)}, nil).AnyTimes()
+	if rec := do(t, srv, http.MethodPost, "/api/sessions/@7/sync/pull", `{"sessionId":"aaaaaaaa-1111-0000-0000-000000000001"}`); rec.Code != http.StatusConflict {
 		t.Errorf("want 409, got %d %s", rec.Code, rec.Body)
 	}
 }
@@ -258,7 +258,7 @@ type syncAllBody struct {
 
 // syncAllFixture: project unky-mo at /ws/unky-mo (main checkout on main,
 // a worktree for feat/login, a branch feat/old with no checkout), and
-// window @7 running live-1 in the worktree.
+// window @7 running aaaaaaaa-1111-0000-0000-000000000001 in the worktree.
 func syncAllFixture(t *testing.T) (*Server, *mock_web.MockSyncer) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
@@ -295,12 +295,12 @@ func TestSyncAllMapsCheckouts(t *testing.T) {
 	srv, sy := syncAllFixture(t)
 	sy.EXPECT().Sessions(false).Return([]moSync.SessionMeta{
 		meta("main-1", "unky-mo", "laptop", syncPushedAt),              // the main checkout
-		meta("live-1", "unky-mo@feat/login", "laptop", syncPushedAt),   // the worktree, live in @7
+		meta("aaaaaaaa-1111-0000-0000-000000000001", "unky-mo@feat/login", "laptop", syncPushedAt),   // the worktree, live in @7
 		meta("old-1", "unky-mo@feat/old", "gcp", syncPushedAt),         // a branch with no checkout here
-		meta("away-1", "elsewhere-proj@x", "gcp", syncPushedAt.Add(1)), // a project not on this machine
+		meta("ffffffff-0000-0000-0000-000000000006", "elsewhere-proj@x", "gcp", syncPushedAt.Add(1)), // a project not on this machine
 	}, nil)
 	sy.EXPECT().Transcript("/ws/unky-mo", "main-1").Return(syncPushedAt.Add(-time.Hour), true)
-	sy.EXPECT().Transcript(syncWindow.Path, "live-1").Return(syncPushedAt.Add(time.Hour), true)
+	sy.EXPECT().Transcript(syncWindow.Path, "aaaaaaaa-1111-0000-0000-000000000001").Return(syncPushedAt.Add(time.Hour), true)
 	b := readSyncAll(t, srv, "/api/sync")
 	got := map[string]string{}
 	for _, e := range b.Entries {
@@ -308,14 +308,14 @@ func TestSyncAllMapsCheckouts(t *testing.T) {
 	}
 	want := map[string]string{
 		"main-1": "current here=true win= unky-mo|",
-		"live-1": "ahead here=true win=@7 unky-mo|feat/login",
+		"aaaaaaaa-1111-0000-0000-000000000001": "ahead here=true win=@7 unky-mo|feat/login",
 		"old-1":  "elsewhere here=false win= unky-mo|feat/old",
-		"away-1": "elsewhere here=false win= elsewhere-proj|x",
+		"ffffffff-0000-0000-0000-000000000006": "elsewhere here=false win= elsewhere-proj|x",
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("entries:\n got %v\nwant %v", got, want)
 	}
-	if b.Entries[0].SessionID != "away-1" {
+	if b.Entries[0].SessionID != "ffffffff-0000-0000-0000-000000000006" {
 		t.Errorf("newest push first: %s", b.Entries[0].SessionID)
 	}
 }

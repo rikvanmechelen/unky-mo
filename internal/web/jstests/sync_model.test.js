@@ -57,3 +57,43 @@ test("syncOthers: the checkout's other synced sessions: Pull when newer elsewher
     { sessionId: "p", title: "Untitled session", meta: "laptop · 1d ago", state: "current", action: "resume" },
   ]);
 });
+
+// ── Continue on another machine ───────────────────────────────────────
+const { appMachines, machineLabel, pendingHandoffs } = require("../static/sync.js");
+const A = "11111111111111111111111111111111", B = "22222222222222222222222222222222", C = "33333333333333333333333333333333";
+
+test("appMachines reads the launcher's list: the others, last used first, aliases first", () => {
+  const raw = JSON.stringify({ last: C, machines: {
+    [A]: { name: "laptop", candidates: [] },
+    [B]: { name: "unky-mo", alias: "GCP", candidates: [] },
+    [C]: { name: "desk", candidates: [] },
+  } });
+  assert.deepEqual(appMachines(raw, A), [{ id: C, name: "desk" }, { id: B, name: "GCP" }]);
+  assert.deepEqual(appMachines(null, A), []);
+  assert.deepEqual(appMachines("{not json", A), []);
+  assert.deepEqual(appMachines(JSON.stringify({ machines: { "../x": { name: "evil" } } }), A), []);
+});
+
+test("machineLabel names the pushing machine as the launcher does, else by hostname", () => {
+  const names = { [B]: "GCP" };
+  assert.equal(machineLabel({ machine: B, host: "unky-mo" }, names), "GCP");
+  assert.equal(machineLabel({ machine: C, host: "desk.local" }, names), "desk.local");
+  assert.equal(machineLabel({ host: "laptop" }, names), "laptop");
+});
+
+test("pendingHandoffs: sessions handed to this machine, not running here, not dismissed", () => {
+  const view = { machine: A, entries: [
+    { sessionId: "s1", name: "p", title: "Fix login", handoffTo: A, handoffAt: at(5), machine: B, host: "gcp" },
+    { sessionId: "s2", name: "p", title: "Other", handoffTo: C, handoffAt: at(5) },
+    { sessionId: "s3", name: "p", title: "Running", handoffTo: A, handoffAt: at(1), windowId: "@4" },
+    { sessionId: "s4", name: "q@x", title: "Older", handoffTo: A, handoffAt: at(60) },
+    { sessionId: "s5", name: "p", title: "Dismissed", handoffTo: A, handoffAt: at(2) },
+  ] };
+  const got = pendingHandoffs(view, ["s5|" + at(2)]);
+  assert.deepEqual(got.map((h) => h.sessionId), ["s1", "s4"]);
+  assert.equal(got[0].key, "s1|" + at(5));
+  assert.equal(got[0].href, "/continue?name=p&session=s1");
+  assert.equal(got[1].href, "/continue?name=q%40x&session=s4");
+  assert.deepEqual(pendingHandoffs({ entries: view.entries }, []), [], "this machine unknown: none");
+  assert.deepEqual(pendingHandoffs(null, []), []);
+});

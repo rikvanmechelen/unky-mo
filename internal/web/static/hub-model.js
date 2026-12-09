@@ -5,7 +5,7 @@
 // CORE_RELEASE is the launcher's release. Raise it whenever a core file
 // changes (the Go test TestCoreReleaseTable says so): installed apps only
 // take a core with a higher release.
-const CORE_RELEASE = 7;
+const CORE_RELEASE = 8;
 
 // HUB_PROTOCOL is the hub API and message version this launcher speaks
 // (HubProtocol in Go). Machines one version away still work.
@@ -383,7 +383,7 @@ function dropToken(storage, id) {
   }
 }
 
-const FRAME_MESSAGES = new Set(["mo-ready", "mo-path", "mo-lost", "mo-unauthorized", "mo-machines", "mo-notify"]);
+const FRAME_MESSAGES = new Set(["mo-ready", "mo-path", "mo-lost", "mo-unauthorized", "mo-machines", "mo-notify", "mo-machine-list", "mo-open"]);
 
 // frameMessage returns a message the embedded machine sent, or null for
 // anything from another window or origin, or that the shell doesn't know.
@@ -395,7 +395,23 @@ function frameMessage(event, frameWin, frameOrigin) {
     if (typeof m.path !== "string" || !m.path.startsWith("/") || m.path.startsWith("//")) return null;
     return { type: "mo-path", path: m.path, title: typeof m.title === "string" ? m.title : "" };
   }
+  if (m.type === "mo-open") {
+    // "Continue on…": open that machine at that page (a path there).
+    const next = safeNext(m.next);
+    if (!isMachineID(m.machine) || !next) return null;
+    return { type: "mo-open", machine: m.machine, next };
+  }
   return { type: m.type };
+}
+
+// machineList: the machines this app knows other than `except` (the one
+// asking), for "Continue on…": the last used first, then by name, named as
+// this device calls them.
+function machineList(hub, except) {
+  return Object.keys(hub.machines)
+    .filter((id) => id !== except)
+    .map((id) => ({ id, name: displayName(hub.machines[id], id) }))
+    .sort((a, b) => (b.id === hub.last) - (a.id === hub.last) || a.name.localeCompare(b.name));
 }
 
 // shouldEmbed: the installed app shows another address in a frame, so it
@@ -465,7 +481,7 @@ if (typeof module === "object" && module.exports) {
   module.exports = {
     CORE_RELEASE, loginState, setStart, renameMachine, displayName, hubBadge, HUB_BADGE_COLORS, normalizeAddress, loadHub, saveHub, learnMachine, mergeAddrs, addManual, markFailed,
     orderCandidates, probe, SIGNIN, autoSignin, findMachine, targetPath, forwardDecision, isMachineID, safeNext, hubDeviceLabel,
-    loadTokens, saveToken, dropToken, frameMessage, shouldEmbed,
+    loadTokens, saveToken, dropToken, frameMessage, shouldEmbed, machineList,
     coreUpdate, baseWarning, protocolCheck, HUB_PROTOCOL, pushScope, requestedMachine, keyBytes, sameKeyBytes,
   };
 }

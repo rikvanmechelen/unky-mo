@@ -57,6 +57,7 @@ type syncLiveView struct {
 
 type syncView struct {
 	Configured bool              `json:"configured"`
+	Machine    string            `json:"machine,omitempty"` // this machine's id ("Continue on…" leaves it out)
 	Name       string            `json:"name"`
 	Live       *syncLiveView     `json:"live"`
 	Sessions   []syncSessionView `json:"sessions"`
@@ -88,7 +89,7 @@ func (s *Server) handleSyncStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, fmt.Errorf("no window %s", r.PathValue("windowID")))
 		return
 	}
-	view := syncView{Name: tmux.SyncName(row.WindowName), Sessions: []syncSessionView{}}
+	view := syncView{Name: tmux.SyncName(row.WindowName), Machine: s.machineID(), Sessions: []syncSessionView{}}
 	if !s.deps.Sync.Configured() {
 		writeJSON(w, view)
 		return
@@ -131,10 +132,16 @@ func (s *Server) handleSyncStatus(w http.ResponseWriter, r *http.Request) {
 // push or pull runs; a failed fetch still answers with what's here, its
 // error in fetchErr.
 func (s *Server) syncSessions(wantFetch bool) (metas []moSync.SessionMeta, fetchErr string, err error) {
+	return s.listSync(wantFetch, false)
+}
+
+// listSync is syncSessions; force skips the once-a-minute limit (the
+// /continue preview: a hand-off was just pushed).
+func (s *Server) listSync(wantFetch, force bool) (metas []moSync.SessionMeta, fetchErr string, err error) {
 	fetch := false
 	if wantFetch {
 		s.sync.mu.Lock()
-		if time.Since(s.sync.fetchedAt) >= syncFetchEvery && s.sync.busy.TryLock() {
+		if (force || time.Since(s.sync.fetchedAt) >= syncFetchEvery) && s.sync.busy.TryLock() {
 			fetch = true
 			s.sync.fetchedAt = time.Now()
 		}
@@ -174,7 +181,12 @@ type syncEntryView struct {
 	State    string `json:"state"`
 	Here     bool   `json:"here"`               // its checkout exists here
 	WindowID string `json:"windowId,omitempty"` // live in this window here
-	path     string // the checkout here
+	// Machine pushed it (an id, when the pusher knew its own); HandoffTo
+	// was asked to continue it ("Continue on…"), at HandoffAt.
+	Machine   string    `json:"machine,omitempty"`
+	HandoffTo string    `json:"handoffTo,omitempty"`
+	HandoffAt time.Time `json:"handoffAt,omitzero"`
+	path      string    // the checkout here
 }
 
 // syncCheckouts maps sync names to checkouts here, the TUI's rule
@@ -236,6 +248,7 @@ func (s *Server) syncEntries(metas []moSync.SessionMeta) []syncEntryView {
 		e := syncEntryView{
 			Name: m.ProjectName, Project: project, Branch: branch, SessionID: m.SessionID,
 			Title: m.Title, Host: m.Hostname, PushedAt: m.PushedAt, WindowID: live[m.SessionID],
+			Machine: m.Machine, HandoffTo: m.HandoffTo, HandoffAt: m.HandoffAt,
 		}
 		if path, ok := checkouts[m.ProjectName]; ok {
 			local, here := s.deps.Sync.Transcript(path, m.SessionID)
@@ -258,6 +271,7 @@ func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 	}
 	view := struct {
 		Configured bool            `json:"configured"`
+		Machine    string          `json:"machine,omitempty"` // this machine's id: hand-offs to it
 		Entries    []syncEntryView `json:"entries"`
 		CheckedAt  string          `json:"checkedAt"`
 		FetchError string          `json:"fetchError,omitempty"`
@@ -266,7 +280,7 @@ func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, view)
 		return
 	}
-	view.Configured = true
+	view.Configured, view.Machine = true, s.machineID()
 	metas, fetchErr, err := s.syncSessions(r.URL.Query().Get("fetch") == "1")
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
@@ -364,4 +378,12 @@ func (s *Server) handleSyncPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]string{})
+}
+
+// machineID is this machine's id (the launcher's), "" when unknown.
+func (s *Server) machineID() string {
+	if s.deps.Hub == nil {
+		return ""
+	}
+	return s.deps.Hub.Machine
 }

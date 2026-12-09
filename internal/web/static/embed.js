@@ -13,7 +13,7 @@ function createEmbed(win) {
   const realFetch = (req) => nativeFetch.call(win, req);
   const embedded = win.top !== win;
   if (!embedded) {
-    return { embedded: false, ready: Promise.resolve(), fetch: (input, init) => realFetch(new Request(input, init)), authURL: (u) => u, postPath: () => {}, post: () => {} };
+    return { embedded: false, ready: Promise.resolve(), fetch: (input, init) => realFetch(new Request(input, init)), authURL: (u) => u, postPath: () => {}, post: () => {}, ask: async () => null };
   }
 
   const KEY = "mo.embed";
@@ -84,6 +84,33 @@ function createEmbed(win) {
     postPath();
   });
 
+  // ask posts {type} to the shell and resolves with its answer of the same
+  // type, from the parent window and the origin that sent the token only;
+  // null after timeoutMs.
+  const waiting = new Map(); // type -> resolve
+  win.addEventListener("message", (e) => {
+    if (e.source !== win.parent || !parentOrigin || e.origin !== parentOrigin) return;
+    const m = e.data;
+    const resolve = m && waiting.get(m.type);
+    if (!resolve) return;
+    waiting.delete(m.type);
+    resolve(m);
+  });
+  async function ask(type, timeoutMs = 3000) {
+    await ready;
+    if (!parentOrigin) return null;
+    return new Promise((resolve) => {
+      waiting.set(type, resolve);
+      post({ type });
+      win.setTimeout(() => {
+        if (waiting.get(type) === resolve) {
+          waiting.delete(type);
+          resolve(null);
+        }
+      }, timeoutMs);
+    });
+  }
+
   async function fetchWithToken(input, init) {
     await ready;
     const req = new Request(input, init);
@@ -107,7 +134,7 @@ function createEmbed(win) {
     return url.pathname + url.search + url.hash;
   }
 
-  return { embedded: true, ready, fetch: fetchWithToken, authURL, postPath, post };
+  return { embedded: true, ready, fetch: fetchWithToken, authURL, postPath, post, ask };
 }
 
 if (typeof module === "object" && module.exports) {
