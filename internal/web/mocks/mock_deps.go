@@ -1710,6 +1710,21 @@ func (mr *MockSyncerMockRecorder) Hostname() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Hostname", reflect.TypeOf((*MockSyncer)(nil).Hostname))
 }
 
+// Machines mocks base method.
+func (m *MockSyncer) Machines() ([]sync.MachineRecord, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Machines")
+	ret0, _ := ret[0].([]sync.MachineRecord)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Machines indicates an expected call of Machines.
+func (mr *MockSyncerMockRecorder) Machines() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Machines", reflect.TypeOf((*MockSyncer)(nil).Machines))
+}
+
 // Pull mocks base method.
 func (m *MockSyncer) Pull(syncName, sessionID, checkoutPath string) error {
 	m.ctrl.T.Helper()
@@ -1737,6 +1752,20 @@ func (m *MockSyncer) Push(syncName, checkoutPath, sessionID string) ([]sync.Sess
 func (mr *MockSyncerMockRecorder) Push(syncName, checkoutPath, sessionID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Push", reflect.TypeOf((*MockSyncer)(nil).Push), syncName, checkoutPath, sessionID)
+}
+
+// Register mocks base method.
+func (m_2 *MockSyncer) Register(m sync.MachineRecord) error {
+	m_2.ctrl.T.Helper()
+	ret := m_2.ctrl.Call(m_2, "Register", m)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Register indicates an expected call of Register.
+func (mr *MockSyncerMockRecorder) Register(m any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Register", reflect.TypeOf((*MockSyncer)(nil).Register), m)
 }
 
 // Remove mocks base method.

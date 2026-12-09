@@ -263,6 +263,10 @@ type Syncer interface {
 	ClearHandoff(syncName, sessionID string) error
 	// Remove takes a session out of the sync repo (never a local copy).
 	Remove(syncName, sessionID string) error
+	// Machines lists the machine records in the sync repo; Register writes
+	// this machine's ("Continue on…" lists them).
+	Machines() ([]moSync.MachineRecord, error)
+	Register(m moSync.MachineRecord) error
 	// Pull fetches one listed session into checkoutPath's transcripts;
 	// moSync.ErrLocalNewer when the copy here changed after the push.
 	Pull(syncName, sessionID, checkoutPath string) error
@@ -297,6 +301,14 @@ func (r realSyncer) Push(syncName, checkoutPath, sessionID string) ([]moSync.Ses
 func (r realSyncer) Handoff(syncName, checkoutPath, sessionID, to string) ([]moSync.SessionMeta, error) {
 	res, err := moSync.PushWith(syncName, checkoutPath, r.dir, sessionID, moSync.PushOptions{Machine: r.machine, HandoffTo: to})
 	return res.Pruned, err
+}
+
+func (r realSyncer) Machines() ([]moSync.MachineRecord, error) {
+	return moSync.ListMachines(r.dir)
+}
+
+func (r realSyncer) Register(m moSync.MachineRecord) error {
+	return moSync.RegisterMachine(r.dir, m)
 }
 
 func (r realSyncer) Remove(syncName, sessionID string) error {

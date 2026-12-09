@@ -24,7 +24,7 @@
   const wanted = requestedMachine(params, hub);
   if (wanted) {
     target = wanted.next;
-    hub = { ...hub, last: wanted.id };
+    hub = { ...addCandidates(hub, wanted.id, wanted.addrs), last: wanted.id };
   }
   const env = {
     fetch: (u, o) => fetch(u, o),
@@ -461,14 +461,16 @@
         frame.contentWindow.postMessage({ type: "mo-machine-list", machines: machineList(hub, id) }, frameOrigin);
         break;
       case "mo-open":
-        continueOn(m.machine, m.next);
+        continueOn(m.machine, m.next, m.addrs);
         break;
     }
   });
 
   // continueOn opens a machine at a page ("Continue on…" from the frame):
   // found as usual, then framed or opened there.
-  async function continueOn(id, next) {
+  async function continueOn(id, next, addrs) {
+    hub = addCandidates(hub, id, addrs || []);
+    save();
     if (!hub.machines[id]) return;
     closeFrame();
     const name = nameOf(id);

@@ -544,6 +544,7 @@ function dismissedHandoffs() {
 
 async function pollSync() {
   if (document.visibilityState !== "visible") return;
+  announceHere();
   // The remote too every two minutes (the server allows one a minute).
   const fetchRemote = Date.now() - syncFetchedAt >= 120000;
   if (fetchRemote) syncFetchedAt = Date.now();

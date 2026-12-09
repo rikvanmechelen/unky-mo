@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
+	"sort"
+	"strings"
 	"time"
 
 	moSync "github.com/rvanmech/unky-mo/internal/sync"
@@ -435,4 +438,101 @@ func quotedTitle(title string) string {
 		return "this session"
 	}
 	return fmt.Sprintf("%q", title)
+}
+
+// handleSyncHere is POST /api/sync/here {origin}: the address a page was
+// loaded from (location.origin), which is how browsers reach this machine,
+// a sign-in proxy's public URL included. This machine's record in the sync
+// repo (its id, name and addresses) is written when it changed, so other
+// machines can offer "Continue on" this one.
+func (s *Server) handleSyncHere(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil || s.deps.Hub == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Origin string `json:"origin"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxSmallBody)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err))
+		return
+	}
+	origin := strings.ToLower(req.Origin)
+	if !originRE.MatchString(origin) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("not an origin: %q", req.Origin))
+		return
+	}
+	if !s.deps.Sync.Configured() {
+		writeJSON(w, map[string]string{})
+		return
+	}
+	s.sync.mu.Lock()
+	if s.sync.origins == nil {
+		s.sync.origins = map[string]bool{}
+	}
+	s.sync.origins[origin] = true
+	addrs := []string{}
+	if s.deps.Hub.Addrs != nil {
+		addrs = append(addrs, s.deps.Hub.Addrs()...)
+	}
+	for o := range s.sync.origins {
+		addrs = append(addrs, o)
+	}
+	s.sync.mu.Unlock()
+	sort.Strings(addrs)
+	addrs = slices.Compact(addrs)
+	rec := moSync.MachineRecord{ID: s.deps.Hub.Machine, Name: s.deps.Hub.Name, Addrs: addrs}
+	key := rec.Name + "\x00" + strings.Join(addrs, " ")
+	s.sync.mu.Lock()
+	same := s.sync.written == key
+	s.sync.mu.Unlock()
+	if same || !s.sync.busy.TryLock() {
+		writeJSON(w, map[string]string{})
+		return
+	}
+	defer s.sync.busy.Unlock()
+	if err := s.deps.Sync.Register(rec); err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	s.sync.mu.Lock()
+	s.sync.written = key
+	s.sync.mu.Unlock()
+	writeJSON(w, map[string]string{})
+}
+
+// handleSyncMachines is GET /api/sync/machines: the other machines in the
+// sync repo, most recently seen first.
+func (s *Server) handleSyncMachines(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil {
+		http.NotFound(w, r)
+		return
+	}
+	type machineView struct {
+		ID     string    `json:"id"`
+		Name   string    `json:"name"`
+		Addrs  []string  `json:"addrs"`
+		SeenAt time.Time `json:"seenAt"`
+	}
+	out := struct {
+		Self     string        `json:"self"`
+		Machines []machineView `json:"machines"`
+	}{Self: s.machineID(), Machines: []machineView{}}
+	if !s.deps.Sync.Configured() {
+		writeJSON(w, out)
+		return
+	}
+	recs, err := s.deps.Sync.Machines()
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	for _, m := range recs {
+		if m.ID == out.Self {
+			continue
+		}
+		out.Machines = append(out.Machines, machineView{ID: m.ID, Name: m.Name, Addrs: m.Addrs, SeenAt: m.SeenAt})
+	}
+	sort.SliceStable(out.Machines, func(i, j int) bool { return out.Machines[i].SeenAt.After(out.Machines[j].SeenAt) })
+	writeJSON(w, out)
 }

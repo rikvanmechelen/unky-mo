@@ -316,10 +316,10 @@ test("requestedMachine reads a notification's ?machine=&next=", () => {
   const { requestedMachine, pushScope } = require("../static/hub-model.js");
   const hub = learnMachine({ machines: {}, last: null }, { machine: ID, name: "b" }, "https://a:1", 1);
   const p = (q) => new URLSearchParams(q);
-  assert.deepEqual(requestedMachine(p(`machine=${ID}&next=%2Fchat%3Fwindow%3D%403`), hub), { id: ID, next: "/chat?window=@3" });
-  assert.deepEqual(requestedMachine(p(`machine=${ID}`), hub), { id: ID, next: "/" });
+  assert.deepEqual(requestedMachine(p(`machine=${ID}&next=%2Fchat%3Fwindow%3D%403`), hub), { id: ID, next: "/chat?window=@3", addrs: [] });
+  assert.deepEqual(requestedMachine(p(`machine=${ID}`), hub), { id: ID, next: "/", addrs: [] });
   assert.equal(requestedMachine(p(`machine=${OTHER}&next=/`), hub), null, "unknown machine");
-  assert.deepEqual(requestedMachine(p(`machine=${ID}&next=//evil.example`), hub), { id: ID, next: "/" });
+  assert.deepEqual(requestedMachine(p(`machine=${ID}&next=//evil.example`), hub), { id: ID, next: "/", addrs: [] });
   assert.equal(requestedMachine(p(""), hub), null);
   assert.equal(pushScope(ID), `/hub/push/${ID}/`);
 });
@@ -470,4 +470,33 @@ test("machineList: the other machines, the last used first, by the name this dev
   hub = { ...hub, last: OTHER };
   assert.deepEqual(machineList(hub, ID), [{ id: OTHER, name: "GCP" }, { id: third, name: "desk" }]);
   assert.deepEqual(machineList({ machines: {}, last: null }, ID), []);
+});
+
+// ── Machines known from the sync repo ("Continue on…") ─────────────────
+const { requestedMachine, addCandidates } = require("../static/hub-model.js");
+
+test("requestedMachine takes addresses for a machine the launcher hasn't met", () => {
+  const empty = { machines: {}, last: null };
+  const q = (s) => new URLSearchParams(s);
+  assert.equal(requestedMachine(q(`machine=${OTHER}&next=/continue`), empty), null, "unknown and no address: nothing to go on");
+  assert.deepEqual(
+    requestedMachine(q(`machine=${OTHER}&next=/continue%3Fname%3Dp&addr=https://g.run.app&addr=javascript:x&addr=10.0.0.5`), empty),
+    { id: OTHER, next: "/continue?name=p", addrs: ["https://g.run.app", "https://10.0.0.5:7890"] });
+  const known = learnMachine(empty, { machine: OTHER, name: "g" }, "https://g:1", 1);
+  assert.deepEqual(requestedMachine(q(`machine=${OTHER}`), known), { id: OTHER, next: "/", addrs: [] });
+});
+
+test("addCandidates adds a machine with its reported addresses, or adds to one", () => {
+  let hub = addCandidates({ machines: {}, last: null }, OTHER, ["https://g.run.app"]);
+  assert.deepEqual(hub.machines[OTHER].candidates.map((c) => [c.url, c.source]), [["https://g.run.app", "reported"]]);
+  hub = addCandidates(hub, OTHER, ["https://g.run.app", "https://10.0.0.5:7890"]);
+  assert.equal(hub.machines[OTHER].candidates.length, 2);
+  assert.deepEqual(addCandidates(hub, "nope", ["https://x"]), hub);
+  assert.deepEqual(addCandidates(hub, ID, []), hub, "nothing to add: unchanged");
+});
+
+test("frameMessage passes mo-open's addresses, checked", () => {
+  const frame = {}, origin = "https://a:1";
+  const m = frameMessage({ source: frame, origin, data: { type: "mo-open", machine: OTHER, next: "/continue", addrs: ["https://g.run.app", "file:///etc", 7] } }, frame, origin);
+  assert.deepEqual(m, { type: "mo-open", machine: OTHER, next: "/continue", addrs: ["https://g.run.app"] });
 });

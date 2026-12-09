@@ -93,6 +93,35 @@ function appMachines(raw, except) {
     .sort((a, b) => (b.id === hub.last) - (a.id === hub.last) || a.name.localeCompare(b.name));
 }
 
+// mergeMachines: the machines to offer in "Continue on…", from the
+// launcher (its list, or the installed app's shell's answer: the names this
+// device uses, the last used first) and from the sync repo's machine
+// records (every machine that syncs, with the addresses it's reached at),
+// never this one.
+function mergeMachines({ launcher, registry, self }) {
+  const out = [];
+  const byId = new Map();
+  for (const m of Array.isArray(launcher) ? launcher : []) {
+    if (!m || !isMachineIDText(m.id) || m.id === self || byId.has(m.id)) continue;
+    const entry = { id: m.id, name: String(m.name || m.id.slice(0, 8)), addrs: [] };
+    byId.set(m.id, entry);
+    out.push(entry);
+  }
+  for (const r of Array.isArray(registry) ? registry : []) {
+    if (!r || !isMachineIDText(r.id) || r.id === self) continue;
+    const addrs = (Array.isArray(r.addrs) ? r.addrs : []).filter((a) => typeof a === "string");
+    const known = byId.get(r.id);
+    if (known) {
+      known.addrs = addrs;
+      continue;
+    }
+    const entry = { id: r.id, name: String(r.name || r.id.slice(0, 8)), addrs };
+    byId.set(r.id, entry);
+    out.push(entry);
+  }
+  return out;
+}
+
 // machineLabel names the machine that pushed an entry: the launcher's name
 // for its id when this device knows it, else its hostname.
 function machineLabel(entry, names) {
@@ -234,6 +263,7 @@ function createSyncPanel(root, { onRail } = {}) {
   let busy = false;
   let error = "";
   let info = "";
+  let busyStep = ""; // what "Continue on…" is doing ("Looking for machines…", "Syncing…")
   let lastFetch = 0;
   let lastRail = "";
 
@@ -285,8 +315,15 @@ function createSyncPanel(root, { onRail } = {}) {
     await refresh(false);
   }
 
-  function button(label, onClick, quiet) {
-    const b = el("button", { class: "sync-panel__btn" + (quiet ? " is-quiet" : ""), type: "button", text: busy === label ? `${label}…` : label });
+  // button: while its action runs (busy === label) it shows a spinner and
+  // busyText (or "<label>…"), and every button waits.
+  function button(label, onClick, quiet, busyText) {
+    const working = busy === label;
+    const b = el("button", {
+      class: "sync-panel__btn" + (quiet ? " is-quiet" : "") + (working ? " is-busy" : ""),
+      type: "button", "aria-busy": String(working),
+      text: working ? (busyText || `${label}…`) : label,
+    });
     b.disabled = !!busy;
     b.addEventListener("click", onClick);
     return b;
@@ -327,7 +364,7 @@ function createSyncPanel(root, { onRail } = {}) {
       if (h.action === "push") row.append(button(h.label, () => act(h.label, "POST", base()), h.state === "current"));
       parts.push(row);
       if (view.live) {
-        const cont = button("Continue on…", continueOn, true);
+        const cont = button("Continue on…", continueOn, true, busyStep || "Continue on…");
         cont.classList.add("sync-panel__continue");
         cont.title = "Sync this session and pick it up on another machine";
         parts.push(cont);
@@ -362,23 +399,38 @@ function createSyncPanel(root, { onRail } = {}) {
   // the installed app's shell when framed), keep or stop the session here,
   // push it with a hand-off, and open that machine at /continue (through
   // the launcher, which finds its address and sign-in).
+  // step shows what "Continue on…" is doing on its button.
+  function step(text) {
+    busy = text ? "Continue on…" : false;
+    busyStep = text;
+    render();
+  }
+
+  // continueOn: "Continue on…". The machines come from the launcher (its
+  // list here when this page shares its origin, or the installed app's
+  // shell's answer when framed) and from the sync repo's machine records
+  // (every machine that syncs: GET /api/sync/machines), merged. Then keep
+  // or stop the session here, push it with a hand-off, and open that
+  // machine at /continue through the launcher, with the addresses the
+  // sync repo has for it.
   async function continueOn() {
     const framed = typeof moEmbed === "object" && moEmbed && moEmbed.embedded;
-    let machines = [];
-    if (framed) {
-      const answer = await moEmbed.ask("mo-machine-list");
-      machines = (answer && Array.isArray(answer.machines) ? answer.machines : [])
-        .filter((m) => m && isMachineIDText(m.id) && m.id !== view.machine)
-        .map((m) => ({ id: m.id, name: String(m.name || m.id.slice(0, 8)) }));
-    } else {
-      let raw = null;
-      try { raw = localStorage.getItem("mo.hub"); } catch {}
-      machines = appMachines(raw, view.machine);
-    }
+    step("Looking for machines…");
+    const fromLauncher = framed
+      ? moEmbed.ask("mo-machine-list", 1500).then((a) => (a && Array.isArray(a.machines) ? a.machines : []))
+      : Promise.resolve((() => {
+        let raw = null;
+        try { raw = localStorage.getItem("mo.hub"); } catch {}
+        return appMachines(raw, view.machine);
+      })());
+    const fromRepo = call("GET", "/api/sync/machines").then((d) => d.machines || []).catch(() => []);
+    const [launcher, registry] = await Promise.all([fromLauncher, fromRepo]);
+    const machines = mergeMachines({ launcher, registry, self: view.machine });
+    step("");
     if (!machines.length) {
       await showDialog({
         title: "No other machines yet",
-        text: "This app doesn't know another machine. Add one from Machines (the chip at the top of the page), then come back.",
+        text: "No other machine has synced yet, and this app doesn't know one. Open mo web on the other machine once (with sync set up there), or add it from Machines (the chip at the top of the page).",
         actions: [{ label: "OK" }],
       });
       return;
@@ -389,34 +441,47 @@ function createSyncPanel(root, { onRail } = {}) {
       actions: [...machines.map((m) => ({ label: m.name, value: m.id })), { label: "Cancel" }],
     });
     if (!target) return;
-    const name = machines.find((m) => m.id === target).name;
+    const chosen = machines.find((m) => m.id === target);
     const how = await showDialog({
-      title: `Continue on ${name}?`,
+      title: `Continue on ${chosen.name}?`,
       text: "Running it on both machines makes two copies that drift apart. Keep it running here only to look at it there.",
       actions: [{ label: "Cancel" }, { label: "Keep it running here", value: "keep" }, { label: "Stop it here and continue", value: "stop" }],
     });
     if (!how) return;
     const id = windowID;
-    busy = "Continue on…";
     error = "";
-    render();
+    info = "";
+    step("Syncing…");
     let next;
     try {
       next = (await call("POST", base() + "/continue", { machine: target })).next;
     } catch (err) {
-      busy = false;
+      step("");
       error = err.message;
       render();
       return;
     }
     if (how === "stop") {
+      step("Stopping it here…");
       const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => null);
       if (!res || !res.ok) error = "It's synced, but stopping it here didn't work: stop it yourself.";
     }
-    busy = false;
-    render();
-    if (framed) moEmbed.post({ type: "mo-open", machine: target, next });
-    else location.href = `/hub?${new URLSearchParams({ machine: target, next })}`;
+    step(`Opening ${chosen.name}…`);
+    if (framed) {
+      moEmbed.post({ type: "mo-open", machine: target, next, addrs: chosen.addrs });
+      // An installed app whose launcher predates "Continue on" ignores that:
+      // the hand-off is pushed anyway, and the other machine's dashboard
+      // offers it.
+      setTimeout(() => {
+        step("");
+        info = `Handed off to ${chosen.name}. If it didn't open, reload this app (its launcher is older than this page), or open ${chosen.name}: its dashboard offers the session.`;
+        render();
+      }, 4000);
+      return;
+    }
+    const q = new URLSearchParams({ machine: target, next });
+    for (const a of chosen.addrs) q.append("addr", a);
+    location.href = `/hub?${q}`;
   }
 
   setInterval(() => refresh(false), SYNC_POLL_MS);
@@ -436,12 +501,23 @@ function createSyncPanel(root, { onRail } = {}) {
     setAvailable(on) {
       if (on === available) return;
       available = on;
+      if (on) announceHere();
       render();
       if (on) refresh(false);
     },
   };
 }
 
+// announceHere tells this machine the address the page was loaded from (once
+// per page): its record in the sync repo carries it, so other machines can
+// offer "Continue on" this one (a sign-in proxy's public URL included).
+let announced = false;
+function announceHere() {
+  if (announced || typeof location !== "object") return;
+  announced = true;
+  fetch("/api/sync/here", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ origin: location.origin }) }).catch(() => {});
+}
+
 if (typeof module === "object" && module.exports) {
-  module.exports = { syncRail, syncHeadline, syncOthers, syncAge, appMachines, machineLabel, pendingHandoffs, syncCell, checkoutSync, elsewhereRows, overviewGroups, waitingCount };
+  module.exports = { syncRail, syncHeadline, syncOthers, syncAge, appMachines, machineLabel, pendingHandoffs, mergeMachines, syncCell, checkoutSync, elsewhereRows, overviewGroups, waitingCount };
 }

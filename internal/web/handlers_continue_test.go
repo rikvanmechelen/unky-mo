@@ -370,3 +370,47 @@ func TestSyncRemove(t *testing.T) {
 		t.Errorf("not listed: %d", rec.Code)
 	}
 }
+
+// ── Machines in the sync repo ("Continue on…" lists them) ──────────────
+
+func TestSyncHereRegistersThisMachine(t *testing.T) {
+	f := newContinueFixture(t)
+	f.srv.deps.Hub.Addrs = func() []string { return []string{"https://laptop.local:7890"} }
+	f.sync.EXPECT().Register(gomock.Any()).DoAndReturn(func(m moSync.MachineRecord) error {
+		if m.ID != thisMachine || m.Name != "laptop" || strings.Join(m.Addrs, " ") != "https://laptop.local:7890 https://unky.run.app" {
+			t.Errorf("record = %+v", m)
+		}
+		return nil
+	}).Times(1)
+	for range 2 { // the same address again: nothing new to write
+		if rec := do(t, f.srv, http.MethodPost, "/api/sync/here", `{"origin":"https://unky.run.app"}`); rec.Code != http.StatusOK {
+			t.Errorf("%d %s", rec.Code, rec.Body)
+		}
+	}
+	for _, bad := range []string{`{"origin":"javascript:alert(1)"}`, `{"origin":"https://x/path"}`, `{"origin":""}`, `nope`} {
+		if rec := do(t, f.srv, http.MethodPost, "/api/sync/here", bad); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: want 400, got %d", bad, rec.Code)
+		}
+	}
+}
+
+func TestSyncMachinesListsTheOthers(t *testing.T) {
+	f := newContinueFixture(t)
+	f.sync.EXPECT().Machines().Return([]moSync.MachineRecord{
+		{ID: thisMachine, Name: "laptop"},
+		{ID: otherMachine, Name: "GCP", Addrs: []string{"https://unky.run.app"}, SeenAt: syncPushedAt},
+	}, nil)
+	rec := do(t, f.srv, http.MethodGet, "/api/sync/machines", "")
+	var got struct {
+		Self     string `json:"self"`
+		Machines []struct {
+			ID    string   `json:"id"`
+			Name  string   `json:"name"`
+			Addrs []string `json:"addrs"`
+		} `json:"machines"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &got)
+	if got.Self != thisMachine || len(got.Machines) != 1 || got.Machines[0].Name != "GCP" || got.Machines[0].Addrs[0] != "https://unky.run.app" {
+		t.Errorf("got %s", rec.Body)
+	}
+}

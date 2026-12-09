@@ -5,7 +5,7 @@
 // CORE_RELEASE is the launcher's release. Raise it whenever a core file
 // changes (the Go test TestCoreReleaseTable says so): installed apps only
 // take a core with a higher release.
-const CORE_RELEASE = 8;
+const CORE_RELEASE = 9;
 
 // HUB_PROTOCOL is the hub API and message version this launcher speaks
 // (HubProtocol in Go). Machines one version away still work.
@@ -399,7 +399,9 @@ function frameMessage(event, frameWin, frameOrigin) {
     // "Continue on…": open that machine at that page (a path there).
     const next = safeNext(m.next);
     if (!isMachineID(m.machine) || !next) return null;
-    return { type: "mo-open", machine: m.machine, next };
+    const out = { type: "mo-open", machine: m.machine, next };
+    if (Array.isArray(m.addrs)) out.addrs = cleanAddrs(m.addrs);
+    return out;
   }
   return { type: m.type };
 }
@@ -471,17 +473,43 @@ function pushScope(id) {
 
 // requestedMachine reads ?machine=<id>&next=<path>, which a notification
 // delivered through the shell opens. null unless the machine is known.
+// The addresses may come with it (addr=, from the sync repo's machine
+// records, for "Continue on…"): a machine this launcher hasn't met is
+// found by them. They're only candidates: nothing goes to one before its
+// hello names the machine.
 function requestedMachine(params, hub) {
   const id = params.get("machine");
-  if (!isMachineID(id) || !hub.machines[id]) return null;
-  return { id, next: safeNext(params.get("next")) || "/" };
+  if (!isMachineID(id)) return null;
+  const addrs = cleanAddrs(params.getAll("addr"));
+  if (!hub.machines[id] && !addrs.length) return null;
+  return { id, next: safeNext(params.get("next")) || "/", addrs };
+}
+
+// cleanAddrs keeps the valid addresses (normalizeAddress), at most 8.
+function cleanAddrs(list) {
+  const out = [];
+  for (const a of Array.isArray(list) ? list : []) {
+    const url = typeof a === "string" ? normalizeAddress(a) : null;
+    if (url && !out.includes(url)) out.push(url);
+  }
+  return out.slice(0, 8);
+}
+
+// addCandidates adds reported addresses to a machine, adding the machine
+// itself when it's new (its name comes with its first hello).
+function addCandidates(hub, id, urls) {
+  const clean = cleanAddrs(urls);
+  if (!isMachineID(id) || !clean.length) return hub;
+  return withMachine(hub, id, (m) => {
+    for (const url of clean) addCandidate(m, url, "reported");
+  });
 }
 
 if (typeof module === "object" && module.exports) {
   module.exports = {
     CORE_RELEASE, loginState, setStart, renameMachine, displayName, hubBadge, HUB_BADGE_COLORS, normalizeAddress, loadHub, saveHub, learnMachine, mergeAddrs, addManual, markFailed,
     orderCandidates, probe, SIGNIN, autoSignin, findMachine, targetPath, forwardDecision, isMachineID, safeNext, hubDeviceLabel,
-    loadTokens, saveToken, dropToken, frameMessage, shouldEmbed, machineList,
+    loadTokens, saveToken, dropToken, frameMessage, shouldEmbed, machineList, addCandidates,
     coreUpdate, baseWarning, protocolCheck, HUB_PROTOCOL, pushScope, requestedMachine, keyBytes, sameKeyBytes,
   };
 }

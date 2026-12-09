@@ -35,6 +35,8 @@ type syncState struct {
 	mu        gosync.Mutex
 	fetchedAt time.Time
 	filledAt  map[string]time.Time // project -> last /api/sync/fill
+	origins   map[string]bool      // addresses browsers reached this machine at
+	written   string               // the machine record last written ("" none)
 }
 
 type syncSessionView struct {

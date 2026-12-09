@@ -173,3 +173,25 @@ test("overviewGroups sorts by what needs doing, each row with the right action",
   assert.equal(waitingCount(v), 2);
   assert.equal(waitingCount(null), 0);
 });
+
+// ── "Continue on…": machines from every source ─────────────────────────
+const { mergeMachines } = require("../static/sync.js");
+
+test("mergeMachines: the launcher's (its names first), then the sync repo's, never this one", () => {
+  const launcher = [{ id: C, name: "desk" }, { id: B, name: "My GCP" }];
+  const registry = [
+    { id: B, name: "unky-mo", addrs: ["https://g.run.app"] },
+    { id: A, name: "laptop", addrs: ["https://laptop.local:7890"] },
+    { id: "44444444444444444444444444444444", name: "pi", addrs: [] },
+  ];
+  assert.deepEqual(mergeMachines({ launcher, registry, self: A }), [
+    { id: C, name: "desk", addrs: [] },
+    { id: B, name: "My GCP", addrs: ["https://g.run.app"] },
+    { id: "44444444444444444444444444444444", name: "pi", addrs: [] },
+  ]);
+  // Only the sync repo knows them (a page the launcher never ran on).
+  assert.deepEqual(mergeMachines({ launcher: [], registry, self: A }).map((m) => m.name), ["unky-mo", "pi"]);
+  assert.deepEqual(mergeMachines({ launcher: null, registry: null, self: A }), []);
+  // Malformed entries are dropped.
+  assert.deepEqual(mergeMachines({ launcher: [{ id: "x", name: "evil" }], registry: [{ id: B, addrs: "nope" }], self: A }), [{ id: B, name: B.slice(0, 8), addrs: [] }]);
+});

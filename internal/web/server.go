@@ -189,6 +189,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sync/pull", s.handleSyncPullAny)
 	s.mux.HandleFunc("POST /api/sync/fill", s.handleSyncFill)
 	s.mux.HandleFunc("POST /api/sync/remove", s.handleSyncRemove)
+	s.mux.HandleFunc("POST /api/sync/here", s.handleSyncHere)
+	s.mux.HandleFunc("GET /api/sync/machines", s.handleSyncMachines)
 	s.mux.HandleFunc("POST /api/sessions/{windowID}/sync", s.handleSyncPush)
 	s.mux.HandleFunc("POST /api/sessions/{windowID}/sync/pull", s.handleSyncPull)
 	s.mux.HandleFunc("GET /api/agents", s.handleAgents)
