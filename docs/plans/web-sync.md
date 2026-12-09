@@ -1,6 +1,6 @@
 # Session sync in the web
 
-**Status:** 2026-12-08. Built: the multi-session fix (one directory per session, below), and the chat view's **Session sync** section at the bottom of the Files panel plus a colour-coded mark on its rail tab, with Sync and Pull. Checked headless on a real sync repo (push, changed since, pull) and with canned answers for the states a second machine causes. Not built yet: the dashboard column, the project page and the "Synced sessions" dialog (UI sections 2-4).
+**Status:** 2026-12-08. **All eight remaining steps built** (see each step's "Built" note). Before that: the multi-session fix (one directory per session, below), and the chat view's **Session sync** section at the bottom of the Files panel plus a colour-coded mark on its rail tab, with Sync and Pull. Checked headless on a real sync repo (push, changed since, pull) and with canned answers for the states a second machine causes. Not built yet: the dashboard column, the project page and the "Synced sessions" dialog (UI sections 2-4).
 
 **Changed from the design below, after review:**
 - The chat view's sync lives **at the bottom of the Files panel** (the right-hand panel), not as a chip in the chat bar. The panel's rail tab carries the mark: green synced, amber changed since the push, blue newer elsewhere (or another session of the checkout waiting to be pulled), grey not synced.
@@ -295,6 +295,7 @@ Every pushed session now stays in the sync repo until someone removes it.
   - **Never pruned:** the session being pushed, and a session with a pending hand-off (step 4) younger than the age limit: someone asked for it to be continued.
   - The push's result says what it pruned ("synced; removed 2 old sessions"), so it's never silent: the TUI's status line, the CLI's output and the web's Sync result show it.
 - Tests: `Remove` and prune on a real repo (the legacy directory too, other checkouts untouched by the per-checkout limit, `--dry-run` writing nothing), auto-prune on push (the limit, the age, the pushed session and a pending hand-off kept, 0 turning each off), the web's confirm and 409.
+- **Built.** `sync.PushWith` prunes and returns `PushResult.Pruned`; `Remove`, `Prune`; `Limits` from `[sync] keep_per_checkout` / `max_age_days` (`config.SyncConfig`: unset = 10 / 90, 0 = off). The web's push answers `{"pruned": n}` and the Session sync section says it; the sidebar's status says "synced X (removed N old)"; `mo sync push` lists them. `POST /api/sync/remove` (409 + `["remove"]` until confirmed), Remove on the overview's rows. Headless: removing a session from the overview took it out of the repo and left the local copy.
 
 ### Order and size
 

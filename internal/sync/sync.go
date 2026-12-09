@@ -9,10 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/rvanmech/unky-mo/internal/claude"
+	"github.com/rvanmech/unky-mo/internal/config"
 	moexec "github.com/rvanmech/unky-mo/internal/exec"
 )
 
@@ -37,11 +39,42 @@ type SessionMeta struct {
 	HandoffAt time.Time `json:"handoff_at,omitzero"`
 }
 
-// PushOptions are a push's optional extras: the pushing machine's id, and
-// the machine asked to continue the session (a hand-off).
+// PushOptions are a push's optional extras: the pushing machine's id, the
+// machine asked to continue the session (a hand-off), and the pruning
+// limits (nil: the config's, LimitsFromConfig).
 type PushOptions struct {
 	Machine   string
 	HandoffTo string
+	Limits    *Limits
+}
+
+// PushResult says what a push pruned.
+type PushResult struct {
+	Pruned []SessionMeta
+}
+
+// Limits bound what the sync repo keeps; 0 turns a limit off.
+// KeepPerCheckout is how many sessions each checkout (sync name) keeps,
+// newest first; MaxAge drops anything pushed longer ago.
+type Limits struct {
+	KeepPerCheckout int
+	MaxAge          time.Duration
+}
+
+// DefaultLimits: the newest 10 sessions per checkout, nothing older than
+// 90 days.
+func DefaultLimits() Limits {
+	return Limits{KeepPerCheckout: 10, MaxAge: 90 * 24 * time.Hour}
+}
+
+// LimitsFromConfig reads [sync] keep_per_checkout and max_age_days
+// (DefaultLimits for what isn't set).
+func LimitsFromConfig() Limits {
+	cfg, err := config.Load()
+	if err != nil {
+		return DefaultLimits()
+	}
+	return Limits{KeepPerCheckout: cfg.Sync.KeepPerCheckout(), MaxAge: time.Duration(cfg.Sync.MaxAgeDays()) * 24 * time.Hour}
 }
 
 const (
@@ -88,25 +121,31 @@ func Init(repoURL, syncDir string) error {
 // sessions directory — callers are responsible for resolving which session
 // they mean (live session for the window, an explicit --session flag, etc.).
 func Push(projectName, projectPath, syncDir, sessionID string) error {
-	return PushWith(projectName, projectPath, syncDir, sessionID, PushOptions{})
+	_, err := PushWith(projectName, projectPath, syncDir, sessionID, PushOptions{})
+	return err
 }
 
-// PushWith is Push with the pushing machine's id and an optional hand-off.
-func PushWith(projectName, projectPath, syncDir, sessionID string, o PushOptions) error {
+// PushWith is Push with the pushing machine's id, an optional hand-off,
+// and automatic pruning (Limits): in the same commit, the pushed session's
+// checkout is cut to its newest sessions and the repo to the age limit.
+// Never pruned: the session pushed, and in the per-checkout count, a
+// session with a pending hand-off. The result says what went.
+func PushWith(projectName, projectPath, syncDir, sessionID string, o PushOptions) (PushResult, error) {
+	var res PushResult
 	if sessionID == "" {
-		return fmt.Errorf("session id required")
+		return res, fmt.Errorf("session id required")
 	}
 	if err := ensureRepo(syncDir); err != nil {
-		return err
+		return res, err
 	}
 	key, err := LoadKey()
 	if err != nil {
-		return err
+		return res, err
 	}
 
 	srcJSONL := filepath.Join(claude.ProjectsDirForPath(projectPath), sessionID+".jsonl")
 	if _, err := os.Stat(srcJSONL); err != nil {
-		return fmt.Errorf("session %s not found for %s", sessionID, projectName)
+		return res, fmt.Errorf("session %s not found for %s", sessionID, projectName)
 	}
 	title := claude.SessionTitle(srcJSONL)
 
@@ -115,11 +154,11 @@ func PushWith(projectName, projectPath, syncDir, sessionID string, o PushOptions
 	dirHash := sessionDir(key, projectName, sessionID)
 	projectDir := filepath.Join(syncDir, dirHash)
 	if err := os.MkdirAll(projectDir, 0755); err != nil {
-		return err
+		return res, err
 	}
 
 	if err := EncryptFile(key, srcJSONL, filepath.Join(projectDir, sessionFilename), adSession(dirHash)); err != nil {
-		return fmt.Errorf("encrypt session: %w", err)
+		return res, fmt.Errorf("encrypt session: %w", err)
 	}
 
 	hostname, _ := os.Hostname()
@@ -136,7 +175,7 @@ func PushWith(projectName, projectPath, syncDir, sessionID string, o PushOptions
 		meta.HandoffAt = meta.PushedAt
 	}
 	if err := writeMeta(key, projectDir, dirHash, meta); err != nil {
-		return err
+		return res, err
 	}
 	// The same session in the old one-per-checkout directory moves here.
 	// That directory holding another session is left alone: it's that
@@ -144,7 +183,7 @@ func PushWith(projectName, projectPath, syncDir, sessionID string, o PushOptions
 	legacy := DirHash(key, projectName)
 	if old, err := readMeta(key, filepath.Join(syncDir, legacy), legacy); err == nil && old.SessionID == sessionID {
 		if err := os.RemoveAll(filepath.Join(syncDir, legacy)); err != nil {
-			return err
+			return res, err
 		}
 	}
 
@@ -158,7 +197,19 @@ func PushWith(projectName, projectPath, syncDir, sessionID string, o PushOptions
 		os.Remove(filepath.Join(projectDir, e.Name()))
 	}
 
-	return commitAndPush(syncDir)
+	limits := LimitsFromConfig()
+	if o.Limits != nil {
+		limits = *o.Limits
+	}
+	if entries, err := readAllEntries(key, syncDir); err == nil {
+		for _, e := range pruneSet(entries, limits, time.Now(), projectName, sessionID) {
+			if err := os.RemoveAll(filepath.Join(syncDir, e.dir)); err != nil {
+				return res, err
+			}
+			res.Pruned = append(res.Pruned, e.meta)
+		}
+	}
+	return res, commitAndPush(syncDir)
 }
 
 // Pull fetches a checkout's newest synced session (by push time) into the
@@ -195,6 +246,102 @@ func PullSession(syncDir, projectName, sessionID, localProjectPath string) (*Ses
 		}
 	}
 	return nil, fmt.Errorf("no synced session %s for %s", sessionID, projectName)
+}
+
+// pruneSet is what the limits drop: each checkout's sessions past its
+// newest KeepPerCheckout (only the checkout `only` when it's set), and
+// anything pushed longer than MaxAge ago. Never the session `keep`, and
+// never a pending hand-off for the per-checkout count (someone asked for
+// it; the age limit still applies).
+func pruneSet(entries []entry, l Limits, now time.Time, only, keep string) []entry {
+	drop := map[string]entry{} // dir -> entry
+	if l.KeepPerCheckout > 0 {
+		by := map[string][]entry{}
+		for _, e := range entries {
+			if only == "" || e.meta.ProjectName == only {
+				by[e.meta.ProjectName] = append(by[e.meta.ProjectName], e)
+			}
+		}
+		for _, list := range by {
+			sort.SliceStable(list, func(i, j int) bool { return list[i].meta.PushedAt.After(list[j].meta.PushedAt) })
+			for i, e := range list {
+				if i >= l.KeepPerCheckout && e.meta.SessionID != keep && e.meta.HandoffTo == "" {
+					drop[e.dir] = e
+				}
+			}
+		}
+	}
+	if l.MaxAge > 0 {
+		for _, e := range entries {
+			if e.meta.SessionID != keep && !e.meta.PushedAt.IsZero() && now.Sub(e.meta.PushedAt) > l.MaxAge {
+				drop[e.dir] = e
+			}
+		}
+	}
+	out := make([]entry, 0, len(drop))
+	for _, e := range drop {
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].meta.PushedAt.Before(out[j].meta.PushedAt) })
+	return out
+}
+
+// Remove takes one session out of the sync repo (and the same session's
+// old-layout directory, if any), for every machine. Local transcripts are
+// never touched.
+func Remove(syncDir, projectName, sessionID string) error {
+	key, entries, err := fetchEntries(syncDir)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, e := range entries {
+		if e.meta.ProjectName == projectName && e.meta.SessionID == sessionID {
+			found = true
+			if err := os.RemoveAll(filepath.Join(syncDir, e.dir)); err != nil {
+				return err
+			}
+		}
+	}
+	if !found {
+		return fmt.Errorf("no synced session %s for %s", sessionID, projectName)
+	}
+	legacy := DirHash(key, projectName)
+	if old, err := readMeta(key, filepath.Join(syncDir, legacy), legacy); err == nil && old.SessionID == sessionID {
+		if err := os.RemoveAll(filepath.Join(syncDir, legacy)); err != nil {
+			return err
+		}
+	}
+	return commitAndPush(syncDir)
+}
+
+// PruneOptions: the limits to apply to the whole repo, and DryRun to only
+// say what would go.
+type PruneOptions struct {
+	Limits Limits
+	DryRun bool
+}
+
+// Prune applies the limits to every checkout in the sync repo (mo sync
+// prune) and returns what it removed, or would remove.
+func Prune(syncDir string, o PruneOptions) ([]SessionMeta, error) {
+	_, entries, err := fetchEntries(syncDir)
+	if err != nil {
+		return nil, err
+	}
+	var out []SessionMeta
+	for _, e := range pruneSet(entries, o.Limits, time.Now(), "", "") {
+		out = append(out, e.meta)
+		if !o.DryRun {
+			if err := os.RemoveAll(filepath.Join(syncDir, e.dir)); err != nil {
+				return out, err
+			}
+		}
+	}
+	if o.DryRun || len(out) == 0 {
+		return out, nil
+	}
+	return out, commitAndPush(syncDir)
 }
 
 // ClearHandoff drops a session's hand-off once its target has it: the

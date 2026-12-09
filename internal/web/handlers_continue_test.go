@@ -68,7 +68,7 @@ func newContinueFixture(t *testing.T) continueFixture {
 
 func TestContinueOnPushesAHandoff(t *testing.T) {
 	f := newContinueFixture(t)
-	f.sync.EXPECT().Handoff("unky-mo@feat/login", syncWindow.Path, "aaaaaaaa-1111-0000-0000-000000000001", otherMachine).Return(nil)
+	f.sync.EXPECT().Handoff("unky-mo@feat/login", syncWindow.Path, "aaaaaaaa-1111-0000-0000-000000000001", otherMachine).Return(nil, nil)
 	rec := do(t, f.srv, http.MethodPost, "/api/sessions/@7/sync/continue", `{"machine":"`+otherMachine+`"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
@@ -332,5 +332,41 @@ func TestSyncFill(t *testing.T) {
 		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != want {
 			t.Errorf("fill %d: %d %s, want %s", i, rec.Code, rec.Body, want)
 		}
+	}
+}
+
+// ── Removing and pruning (step 8) ──────────────────────────────────────
+
+// A push says what it pruned.
+func TestSyncPushReportsPruned(t *testing.T) {
+	f := newContinueFixture(t)
+	f.sync.EXPECT().Push("unky-mo@feat/login", syncWindow.Path, syncWindow.SessionID).Return([]moSync.SessionMeta{{SessionID: "x"}, {SessionID: "y"}}, nil)
+	rec := do(t, f.srv, http.MethodPost, "/api/sessions/@7/sync", "")
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"pruned":2}` {
+		t.Errorf("got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Removing from the sync repo is confirmed first (409 + choices), like the
+// web's other destructive actions, and only for a listed session.
+func TestSyncRemove(t *testing.T) {
+	f := newContinueFixture(t)
+	f.sync.EXPECT().Sessions(false).Return([]moSync.SessionMeta{meta(pullID, "unky-mo@feat/login", "gcp", syncPushedAt)}, nil).AnyTimes()
+	f.sync.EXPECT().Transcript(gomock.Any(), gomock.Any()).Return(syncPushedAt, true).AnyTimes()
+	rec := do(t, f.srv, http.MethodPost, "/api/sync/remove", `{"name":"unky-mo@feat/login","sessionId":"`+pullID+`"}`)
+	var conflict struct {
+		Error   string   `json:"error"`
+		Choices []string `json:"choices"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &conflict)
+	if rec.Code != http.StatusConflict || strings.Join(conflict.Choices, ",") != "remove" || !strings.Contains(conflict.Error, `"t-`+pullID+`"`) {
+		t.Fatalf("unconfirmed: %d %s", rec.Code, rec.Body)
+	}
+	f.sync.EXPECT().Remove("unky-mo@feat/login", pullID).Return(nil)
+	if rec := do(t, f.srv, http.MethodPost, "/api/sync/remove", `{"name":"unky-mo@feat/login","sessionId":"`+pullID+`","confirm":true}`); rec.Code != http.StatusOK {
+		t.Errorf("confirmed: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, f.srv, http.MethodPost, "/api/sync/remove", `{"name":"unky-mo","sessionId":"`+pullID+`","confirm":true}`); rec.Code != http.StatusNotFound {
+		t.Errorf("not listed: %d", rec.Code)
 	}
 }

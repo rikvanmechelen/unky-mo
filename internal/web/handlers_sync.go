@@ -316,11 +316,13 @@ func (s *Server) handleSyncPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.sync.busy.Unlock()
-	if err := s.deps.Sync.Push(tmux.SyncName(row.WindowName), row.Path, row.SessionID); err != nil {
+	pruned, err := s.deps.Sync.Push(tmux.SyncName(row.WindowName), row.Path, row.SessionID)
+	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
-	writeJSON(w, map[string]string{})
+	// What the push pruned (automatic, sync.PushWith): the page says so.
+	writeJSON(w, map[string]int{"pruned": len(pruned)})
 }
 
 // handleSyncPull pulls one of the checkout's synced sessions here: only

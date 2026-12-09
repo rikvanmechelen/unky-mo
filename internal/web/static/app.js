@@ -657,6 +657,19 @@ function overviewRow(r) {
       await pollSync();
     });
   }
+  // Remove from sync: the server asks first (409 + the one choice).
+  const remove = el("button", { class: "link-btn link-btn--danger sync-overview__remove", type: "button", text: "Remove", title: "Remove it from the sync repo, for every machine (the copy here stays)" });
+  remove.addEventListener("click", async () => {
+    const body = { name: r.name, sessionId: r.sessionId };
+    let { res, data } = await postJSON("/api/sync/remove", body);
+    if (res.status === 409 && data.choices) {
+      const ok = await showDialog({ title: "Remove from sync?", text: data.error, actions: [{ label: "Cancel" }, { label: "Remove", value: true, danger: true }] });
+      if (!ok) return;
+      ({ res, data } = await postJSON("/api/sync/remove", { ...body, confirm: true }));
+    }
+    if (!res.ok) showError("Couldn't remove it", data, res);
+    await pollSync();
+  });
   return el("div", { class: `sync-overview__row is-${r.state}` }, [
     el("span", { class: `session-sync is-${r.state === "elsewhere" ? "behind" : r.state}` }, [syncIcon()]),
     el("span", { class: "sync-overview__text" }, [
@@ -664,6 +677,7 @@ function overviewRow(r) {
       el("span", { class: "sync-overview__meta", text: `${r.where} · ${r.meta}` }),
     ]),
     action,
+    remove,
   ]);
 }
 

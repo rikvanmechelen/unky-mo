@@ -12,7 +12,7 @@ import (
 
 func TestPushWithHandoff(t *testing.T) {
 	_, syncDir, checkout := multiFixture(t, "sess-aaaa1111")
-	if err := PushWith("alpha", checkout, syncDir, "sess-aaaa1111", PushOptions{Machine: "aaaa", HandoffTo: "bbbb"}); err != nil {
+	if _, err := PushWith("alpha", checkout, syncDir, "sess-aaaa1111", PushOptions{Machine: "aaaa", HandoffTo: "bbbb"}); err != nil {
 		t.Fatal(err)
 	}
 	m := sessionIDs(t, syncDir, "alpha")["sess-aaaa1111"]
@@ -20,7 +20,7 @@ func TestPushWithHandoff(t *testing.T) {
 		t.Fatalf("meta = %+v", m)
 	}
 	// The next push (from anywhere) replaces the hand-off.
-	if err := PushWith("alpha", checkout, syncDir, "sess-aaaa1111", PushOptions{Machine: "aaaa"}); err != nil {
+	if _, err := PushWith("alpha", checkout, syncDir, "sess-aaaa1111", PushOptions{Machine: "aaaa"}); err != nil {
 		t.Fatal(err)
 	}
 	if m := sessionIDs(t, syncDir, "alpha")["sess-aaaa1111"]; m.HandoffTo != "" || !m.HandoffAt.IsZero() {
@@ -32,7 +32,7 @@ func TestPushWithHandoff(t *testing.T) {
 // metadata (and the push time) stays.
 func TestClearHandoff(t *testing.T) {
 	_, syncDir, checkout := multiFixture(t, "sess-aaaa1111")
-	if err := PushWith("alpha", checkout, syncDir, "sess-aaaa1111", PushOptions{Machine: "aaaa", HandoffTo: "bbbb"}); err != nil {
+	if _, err := PushWith("alpha", checkout, syncDir, "sess-aaaa1111", PushOptions{Machine: "aaaa", HandoffTo: "bbbb"}); err != nil {
 		t.Fatal(err)
 	}
 	before := sessionIDs(t, syncDir, "alpha")["sess-aaaa1111"]

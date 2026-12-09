@@ -233,6 +233,7 @@ function createSyncPanel(root, { onRail } = {}) {
   let gen = 0;
   let busy = false;
   let error = "";
+  let info = "";
   let lastFetch = 0;
   let lastRail = "";
 
@@ -270,9 +271,12 @@ function createSyncPanel(root, { onRail } = {}) {
   async function act(label, method, path, body) {
     busy = label;
     error = "";
+    info = "";
     render();
     try {
-      await call(method, path, body);
+      const data = await call(method, path, body);
+      // A push prunes the sync repo by itself ([sync] limits): say so.
+      if (data && data.pruned > 0) info = `Synced. Removed ${data.pruned} old session${data.pruned === 1 ? "" : "s"} from the sync repo.`;
     } catch (err) {
       error = err.message;
     } finally {
@@ -348,6 +352,7 @@ function createSyncPanel(root, { onRail } = {}) {
         }
       }
     }
+    if (info) parts.push(el("p", { class: "sync-panel__note", text: info }));
     if (error) parts.push(el("p", { class: "sync-panel__error", text: error }));
     root.replaceChildren(...parts);
   }

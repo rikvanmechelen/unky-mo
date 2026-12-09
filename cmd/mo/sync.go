@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -117,10 +118,12 @@ func syncCmd() *cobra.Command {
 				sessionID = live.SessionID
 			}
 
-			if err := moSync.Push(args[0], projectPath, syncDir, sessionID); err != nil {
+			res, err := moSync.PushWith(args[0], projectPath, syncDir, sessionID, moSync.PushOptions{})
+			if err != nil {
 				return err
 			}
 			fmt.Printf("Pushed session %s for %s\n", sessionID, args[0])
+			printPruned(res.Pruned)
 			return nil
 		},
 	}
@@ -208,6 +211,57 @@ func syncCmd() *cobra.Command {
 			return nil
 		},
 	})
+
+	cmd.AddCommand(&cobra.Command{
+		Use:   "remove <name> <session-id>",
+		Short: "Remove a session from the sync repo, for every machine (local copies stay)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := moSync.Remove(syncDir, args[0], args[1]); err != nil {
+				return err
+			}
+			fmt.Printf("Removed session %s of %s from the sync repo\n", args[1], args[0])
+			return nil
+		},
+	})
+
+	var pruneKeep int
+	var pruneOlder string
+	var pruneDry bool
+	pruneCmd := &cobra.Command{
+		Use:   "prune",
+		Short: "Drop old sessions from the sync repo (every push does this too, with [sync] keep_per_checkout and max_age_days)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			limits := moSync.LimitsFromConfig()
+			if cmd.Flags().Changed("keep") {
+				limits.KeepPerCheckout = pruneKeep
+			}
+			if cmd.Flags().Changed("older-than") {
+				d, err := parseAge(pruneOlder)
+				if err != nil {
+					return err
+				}
+				limits.MaxAge = d
+			}
+			gone, err := moSync.Prune(syncDir, moSync.PruneOptions{Limits: limits, DryRun: pruneDry})
+			if err != nil {
+				return err
+			}
+			verb := "Removed"
+			if pruneDry {
+				verb = "Would remove"
+			}
+			for _, m := range gone {
+				fmt.Printf("  %-25s %s  from %s  %s\n", m.ProjectName, titleOr(m), m.Hostname, m.PushedAt.Format("2006-01-02"))
+			}
+			fmt.Printf("%s %d session(s)\n", verb, len(gone))
+			return nil
+		},
+	}
+	pruneCmd.Flags().IntVar(&pruneKeep, "keep", 0, "sessions to keep per checkout, newest first (0: no limit)")
+	pruneCmd.Flags().StringVar(&pruneOlder, "older-than", "", "drop sessions pushed longer ago, e.g. 30d or 72h (0: no limit)")
+	pruneCmd.Flags().BoolVar(&pruneDry, "dry-run", false, "only say what would be removed")
+	cmd.AddCommand(pruneCmd)
 
 	listSyncCmd := &cobra.Command{
 		Use:   "list",
@@ -352,4 +406,44 @@ func syncCmd() *cobra.Command {
 	})
 
 	return cmd
+}
+
+// printPruned says what a push's automatic pruning removed.
+func printPruned(pruned []moSync.SessionMeta) {
+	if len(pruned) == 0 {
+		return
+	}
+	fmt.Printf("Removed %d old session(s) from the sync repo ([sync] keep_per_checkout, max_age_days):\n", len(pruned))
+	for _, m := range pruned {
+		fmt.Printf("  %-25s %s  %s\n", m.ProjectName, titleOr(m), m.PushedAt.Format("2006-01-02"))
+	}
+}
+
+func titleOr(m moSync.SessionMeta) string {
+	if m.Title != "" {
+		return m.Title
+	}
+	if len(m.SessionID) > 8 {
+		return m.SessionID[:8] + "..."
+	}
+	return m.SessionID
+}
+
+// parseAge reads "30d" (days) or a Go duration ("72h"); "0" is no limit.
+func parseAge(s string) (time.Duration, error) {
+	if strings.HasSuffix(s, "d") {
+		n, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
+		if err != nil || n < 0 {
+			return 0, fmt.Errorf("--older-than %q: a number of days like 30d, or a duration like 72h", s)
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	if s == "0" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("--older-than %q: a number of days like 30d, or a duration like 72h", s)
+	}
+	return d, nil
 }

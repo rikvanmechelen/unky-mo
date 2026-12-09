@@ -255,8 +255,12 @@ func (m Model) syncPush() tea.Cmd {
 		}
 		syncDir := moSync.DefaultSyncDir()
 		syncName := m.syncProjectName()
-		if err := moSync.Push(syncName, m.windowPath, syncDir, live.SessionID); err != nil {
+		res, err := moSync.PushWith(syncName, m.windowPath, syncDir, live.SessionID, moSync.PushOptions{})
+		if err != nil {
 			return sidebarStatusMsg(fmt.Sprintf("sync err: %v", err))
+		}
+		if n := len(res.Pruned); n > 0 {
+			return sidebarStatusMsg(fmt.Sprintf("synced %s (removed %d old)", syncName, n))
 		}
 		return sidebarStatusMsg("synced " + syncName)
 	}

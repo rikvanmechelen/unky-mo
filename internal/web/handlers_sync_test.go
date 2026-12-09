@@ -158,7 +158,7 @@ func TestSyncNotConfigured(t *testing.T) {
 // the state row; nothing the browser names.
 func TestSyncPush(t *testing.T) {
 	srv, sy := syncFixture(t)
-	sy.EXPECT().Push("unky-mo@feat/login", syncWindow.Path, "aaaaaaaa-1111-0000-0000-000000000001").Return(nil)
+	sy.EXPECT().Push("unky-mo@feat/login", syncWindow.Path, "aaaaaaaa-1111-0000-0000-000000000001").Return(nil, nil)
 	if rec := do(t, srv, http.MethodPost, "/api/sessions/@7/sync", `{"sessionId":"evil"}`); rec.Code != http.StatusOK {
 		t.Errorf("got %d %s", rec.Code, rec.Body)
 	}
@@ -173,7 +173,7 @@ func TestSyncPush(t *testing.T) {
 
 func TestSyncPushError(t *testing.T) {
 	srv, sy := syncFixture(t)
-	sy.EXPECT().Push(gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("git push: rejected"))
+	sy.EXPECT().Push(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errors.New("git push: rejected"))
 	rec := do(t, srv, http.MethodPost, "/api/sessions/@7/sync", "")
 	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "rejected") {
 		t.Errorf("got %d %s", rec.Code, rec.Body)
@@ -213,10 +213,10 @@ func TestSyncOneAtATime(t *testing.T) {
 	srv, sy := syncFixture(t)
 	release := make(chan struct{})
 	started := make(chan struct{})
-	sy.EXPECT().Push(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_, _, _ string) error {
+	sy.EXPECT().Push(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_, _, _ string) ([]moSync.SessionMeta, error) {
 		close(started)
 		<-release
-		return nil
+		return nil, nil
 	})
 	done := make(chan int)
 	go func() { done <- do(t, srv, http.MethodPost, "/api/sessions/@7/sync", "").Code }()

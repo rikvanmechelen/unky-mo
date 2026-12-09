@@ -25,6 +25,30 @@ type Config struct {
 	Tickets       TicketsConfig     `toml:"tickets"`
 	Agents        []AgentConfig     `toml:"agent"`
 	Web           WebConfig         `toml:"web"`
+	Sync          SyncConfig        `toml:"sync"`
+}
+
+// SyncConfig bounds what mo sync keeps in the sync repo: every push prunes
+// (internal/sync). Unset means the default; 0 turns a limit off.
+type SyncConfig struct {
+	Keep   *int `toml:"keep_per_checkout"` // sessions per checkout, newest first (default 10)
+	MaxAge *int `toml:"max_age_days"`      // drop sessions pushed longer ago (default 90)
+}
+
+// KeepPerCheckout is keep_per_checkout, 10 when unset.
+func (s SyncConfig) KeepPerCheckout() int {
+	if s.Keep == nil {
+		return 10
+	}
+	return *s.Keep
+}
+
+// MaxAgeDays is max_age_days, 90 when unset.
+func (s SyncConfig) MaxAgeDays() int {
+	if s.MaxAge == nil {
+		return 90
+	}
+	return *s.MaxAge
 }
 
 const defaultWebAddr = ":7890"

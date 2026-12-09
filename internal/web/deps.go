@@ -254,12 +254,15 @@ type Syncer interface {
 	// Sessions lists the sync repo's sessions; fetch pulls the repo first
 	// (a network call).
 	Sessions(fetch bool) ([]moSync.SessionMeta, error)
-	Push(syncName, checkoutPath, sessionID string) error
+	// Push and Handoff prune the repo (sync.PushWith) and return what went.
+	Push(syncName, checkoutPath, sessionID string) ([]moSync.SessionMeta, error)
 	// Handoff pushes the session asking machine `to` (an id) to continue
 	// it ("Continue on…"); ClearHandoff drops that request once the target
 	// has the session.
-	Handoff(syncName, checkoutPath, sessionID, to string) error
+	Handoff(syncName, checkoutPath, sessionID, to string) ([]moSync.SessionMeta, error)
 	ClearHandoff(syncName, sessionID string) error
+	// Remove takes a session out of the sync repo (never a local copy).
+	Remove(syncName, sessionID string) error
 	// Pull fetches one listed session into checkoutPath's transcripts;
 	// moSync.ErrLocalNewer when the copy here changed after the push.
 	Pull(syncName, sessionID, checkoutPath string) error
@@ -286,12 +289,18 @@ func (r realSyncer) Sessions(fetch bool) ([]moSync.SessionMeta, error) {
 	return moSync.ListLocal(r.dir)
 }
 
-func (r realSyncer) Push(syncName, checkoutPath, sessionID string) error {
-	return moSync.PushWith(syncName, checkoutPath, r.dir, sessionID, moSync.PushOptions{Machine: r.machine})
+func (r realSyncer) Push(syncName, checkoutPath, sessionID string) ([]moSync.SessionMeta, error) {
+	res, err := moSync.PushWith(syncName, checkoutPath, r.dir, sessionID, moSync.PushOptions{Machine: r.machine})
+	return res.Pruned, err
 }
 
-func (r realSyncer) Handoff(syncName, checkoutPath, sessionID, to string) error {
-	return moSync.PushWith(syncName, checkoutPath, r.dir, sessionID, moSync.PushOptions{Machine: r.machine, HandoffTo: to})
+func (r realSyncer) Handoff(syncName, checkoutPath, sessionID, to string) ([]moSync.SessionMeta, error) {
+	res, err := moSync.PushWith(syncName, checkoutPath, r.dir, sessionID, moSync.PushOptions{Machine: r.machine, HandoffTo: to})
+	return res.Pruned, err
+}
+
+func (r realSyncer) Remove(syncName, sessionID string) error {
+	return moSync.Remove(r.dir, syncName, sessionID)
 }
 
 func (r realSyncer) ClearHandoff(syncName, sessionID string) error {

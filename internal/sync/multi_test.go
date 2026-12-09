@@ -255,10 +255,10 @@ func TestPushOfTheSameSessionFromTwoMachinesTheLastWins(t *testing.T) {
 	gitOut(t, second, "config", "user.email", "t@t")
 	gitOut(t, second, "config", "user.name", "t")
 
-	if err := PushWith("alpha", checkout, syncDir, "sess-aaaa1111", PushOptions{HandoffTo: "first"}); err != nil {
+	if _, err := PushWith("alpha", checkout, syncDir, "sess-aaaa1111", PushOptions{HandoffTo: "first"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := PushWith("alpha", checkout, second, "sess-aaaa1111", PushOptions{HandoffTo: "second"}); err != nil {
+	if _, err := PushWith("alpha", checkout, second, "sess-aaaa1111", PushOptions{HandoffTo: "second"}); err != nil {
 		t.Fatalf("the later push of the same session: %v", err)
 	}
 	if err := gitRun(syncDir, "pull"); err != nil {

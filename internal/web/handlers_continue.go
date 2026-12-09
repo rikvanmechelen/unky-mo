@@ -63,11 +63,12 @@ func (s *Server) handleContinueOn(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.sync.busy.Unlock()
 	name := tmux.SyncName(row.WindowName)
-	if err := s.deps.Sync.Handoff(name, row.Path, row.SessionID, req.Machine); err != nil {
+	pruned, err := s.deps.Sync.Handoff(name, row.Path, row.SessionID, req.Machine)
+	if err != nil {
 		writeError(w, http.StatusBadGateway, err)
 		return
 	}
-	writeJSON(w, map[string]string{"next": continuePath(name, row.SessionID)})
+	writeJSON(w, map[string]any{"next": continuePath(name, row.SessionID), "pruned": len(pruned)})
 }
 
 // continuePath is the /continue page for a synced session.
@@ -373,4 +374,65 @@ func (s *Server) handleSyncFill(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, map[string]int{"pulled": pulled})
+}
+
+// handleSyncRemove is POST /api/sync/remove {name, sessionId, confirm}:
+// take a listed session out of the sync repo, for every machine; the copy
+// here stays. Unconfirmed, it answers 409 with the one choice, like the
+// web's other destructive actions.
+func (s *Server) handleSyncRemove(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil {
+		http.NotFound(w, r)
+		return
+	}
+	var req struct {
+		Name      string `json:"name"`
+		SessionID string `json:"sessionId"`
+		Confirm   bool   `json:"confirm"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxSmallBody)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid JSON body: %w", err))
+		return
+	}
+	if !s.deps.Sync.Configured() {
+		writeError(w, http.StatusConflict, fmt.Errorf("sync isn't set up on this machine"))
+		return
+	}
+	metas, _, err := s.syncSessions(false)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	e, ok := s.syncEntry(metas, req.Name, req.SessionID)
+	if !ok {
+		writeError(w, http.StatusNotFound, fmt.Errorf("no synced session %q for %q", req.SessionID, req.Name))
+		return
+	}
+	if !req.Confirm {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error":   fmt.Sprintf("Remove %s from the sync repo? Every machine loses it there; the copy on this machine stays.", quotedTitle(e.Title)),
+			"choices": []string{"remove"},
+		})
+		return
+	}
+	if !s.sync.busy.TryLock() {
+		writeError(w, http.StatusConflict, fmt.Errorf("a sync is running; try again in a moment"))
+		return
+	}
+	defer s.sync.busy.Unlock()
+	if err := s.deps.Sync.Remove(e.Name, e.SessionID); err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, map[string]string{})
+}
+
+// quotedTitle: a session's title in quotes, or "this session" when it has none.
+func quotedTitle(title string) string {
+	if title == "" {
+		return "this session"
+	}
+	return fmt.Sprintf("%q", title)
 }

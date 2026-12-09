@@ -1682,11 +1682,12 @@ func (mr *MockSyncerMockRecorder) Configured() *gomock.Call {
 }
 
 // Handoff mocks base method.
-func (m *MockSyncer) Handoff(syncName, checkoutPath, sessionID, to string) error {
+func (m *MockSyncer) Handoff(syncName, checkoutPath, sessionID, to string) ([]sync.SessionMeta, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Handoff", syncName, checkoutPath, sessionID, to)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].([]sync.SessionMeta)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // Handoff indicates an expected call of Handoff.
@@ -1724,17 +1725,32 @@ func (mr *MockSyncerMockRecorder) Pull(syncName, sessionID, checkoutPath any) *g
 }
 
 // Push mocks base method.
-func (m *MockSyncer) Push(syncName, checkoutPath, sessionID string) error {
+func (m *MockSyncer) Push(syncName, checkoutPath, sessionID string) ([]sync.SessionMeta, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Push", syncName, checkoutPath, sessionID)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].([]sync.SessionMeta)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // Push indicates an expected call of Push.
 func (mr *MockSyncerMockRecorder) Push(syncName, checkoutPath, sessionID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Push", reflect.TypeOf((*MockSyncer)(nil).Push), syncName, checkoutPath, sessionID)
+}
+
+// Remove mocks base method.
+func (m *MockSyncer) Remove(syncName, sessionID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Remove", syncName, sessionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Remove indicates an expected call of Remove.
+func (mr *MockSyncerMockRecorder) Remove(syncName, sessionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Remove", reflect.TypeOf((*MockSyncer)(nil).Remove), syncName, sessionID)
 }
 
 // Sessions mocks base method.
