@@ -198,7 +198,7 @@ Needed by the Files panel's Pull ("pulled, now what?") and by steps 4 and 6.
 - `POST /api/windows/{w}/sessions` takes `resume_id`, with the project launch's checks: the id's shape, the transcript must exist in the window's checkout (`History.TranscriptExists`), a session already live elsewhere is a 409 pointing at its window.
 - `startSession`, `chooseMode` and `chatURL` move from `app.js` to `common.js`, so the chat page gets the same busy-window menu (switch / park and resume / alongside) as the dashboard. `globals.test.js` guards the move.
 - The Files panel's other sessions get **Resume** once they're here (`current` or `ahead`, not live), and Pull turns into Resume after it succeeds.
-- Tests: the window launch with `resume_id` (shape → 400, not in the checkout → 404, live elsewhere → 409, busy window → the choices, success reaching `SessionOps` with the id), `syncOthers` offering Resume.
+- **Built.** `startSession`, `chooseMode` and `chatURL` went to `actions.js` (both pages load it, and it has `showDialog`) rather than `common.js`. Tests: `TestWindowLaunchResume` (alongside the live session, the already-running one handed back with nothing started, a bad id → 400, not in the checkout → 404), `syncOthers` offering Resume. Headless: Resume sends `resume_id` to the window launch and a busy window gets the dashboard's menu.
 
 ### Step 4: continue on another machine
 

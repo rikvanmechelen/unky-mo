@@ -46,7 +46,7 @@ test("syncHeadline says where this session stands and what to do", () => {
   assert.equal(syncHeadline(view(null), NOW).text, "No session in this window");
 });
 
-test("syncOthers: the checkout's other synced sessions, with Pull for the ones newer elsewhere", () => {
+test("syncOthers: the checkout's other synced sessions: Pull when newer elsewhere, Resume when here", () => {
   const rows = syncOthers(view({ sessionId: "s", state: "current" }, [
     { sessionId: "s", title: "This one", host: "laptop", pushedAt: at(1), state: "current", live: true },
     { sessionId: "o", title: "Index the archive", host: "gcp", pushedAt: at(10), state: "behind", live: false },
@@ -54,6 +54,6 @@ test("syncOthers: the checkout's other synced sessions, with Pull for the ones n
   ]), NOW);
   assert.deepEqual(rows, [
     { sessionId: "o", title: "Index the archive", meta: "gcp · 10m ago", state: "behind", action: "pull" },
-    { sessionId: "p", title: "Untitled session", meta: "laptop · 1d ago", state: "current", action: null },
+    { sessionId: "p", title: "Untitled session", meta: "laptop · 1d ago", state: "current", action: "resume" },
   ]);
 });

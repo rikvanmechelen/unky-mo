@@ -460,3 +460,44 @@ func TestValidateBranchName(t *testing.T) {
 		}
 	}
 }
+
+// The chat page resumes a session (one just pulled from the sync repo) in
+// the window's checkout: resume_id goes through the same checks as the
+// project launch's.
+func TestWindowLaunchResume(t *testing.T) {
+	row := liveRow("/ws/alpha.worktrees/feat", "alpha@feat", "@7", sessA, 0)
+	row.Name, row.Parent = "@feat", "alpha"
+
+	t.Run("resumes alongside the live session", func(t *testing.T) {
+		f := newSessionFixture(t, row)
+		f.history.EXPECT().TranscriptExists("/ws/alpha.worktrees/feat", sessB).Return(true)
+		f.sessions.EXPECT().LaunchSibling(gomock.Any()).DoAndReturn(func(p ops.SiblingParams) (*ops.LaunchResult, error) {
+			if p.Cwd != "/ws/alpha.worktrees/feat" || !strings.Contains(p.ShellCmd, "--resume "+sessB) {
+				t.Errorf("sibling params: %+v", p)
+			}
+			return &ops.LaunchResult{Target: "mo:@9"}, nil
+		})
+		rec := f.do(http.MethodPost, "/api/windows/@7/sessions", `{"resume_id":"`+sessB+`","mode":"sibling"}`)
+		if got := decodeWindowID(t, rec); got != "@9" {
+			t.Errorf("window: %q", got)
+		}
+	})
+	t.Run("the session already running there: its window, nothing started", func(t *testing.T) {
+		f := newSessionFixture(t, row)
+		f.history.EXPECT().TranscriptExists("/ws/alpha.worktrees/feat", sessA).Return(true)
+		rec := f.do(http.MethodPost, "/api/windows/@7/sessions", `{"resume_id":"`+sessA+`"}`)
+		if got := decodeWindowID(t, rec); got != "@7" {
+			t.Errorf("window: %q", got)
+		}
+	})
+	t.Run("refusals start nothing", func(t *testing.T) {
+		f := newSessionFixture(t, row)
+		if rec := f.do(http.MethodPost, "/api/windows/@7/sessions", `{"resume_id":"../x"}`); rec.Code != http.StatusBadRequest {
+			t.Errorf("bad id: %d", rec.Code)
+		}
+		f.history.EXPECT().TranscriptExists("/ws/alpha.worktrees/feat", sessB).Return(false)
+		if rec := f.do(http.MethodPost, "/api/windows/@7/sessions", `{"resume_id":"`+sessB+`"}`); rec.Code != http.StatusNotFound {
+			t.Errorf("not in the checkout: %d", rec.Code)
+		}
+	})
+}

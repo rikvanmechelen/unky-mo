@@ -28,10 +28,6 @@ function branchURL(projectName, branch, pr) {
   return `/branch?${q}`;
 }
 
-function chatURL(windowID, starting) {
-  return `/chat?window=${encodeURIComponent(windowID)}` + (starting ? "&new=1" : "");
-}
-
 function agentPicker() {
   if (AGENTS.length < 2) return null;
   const select = el("select", { class: "agent-select", "aria-label": "Agent" });
@@ -41,51 +37,6 @@ function agentPicker() {
     select.appendChild(opt);
   }
   return select;
-}
-
-// startSession posts a launch/resume and lands on the session's chat. A busy
-// primary window comes back as 409 + choices — the TUI's switch / park+new /
-// concurrent menu — which we show and re-post with the picked mode.
-// opts.windowID starts next to that window's session instead (the server
-// works out its project and checkout).
-async function startSession(projectName, body, button, opts = {}) {
-  const label = button ? button.textContent : "";
-  if (button) { button.disabled = true; button.textContent = "Starting…"; }
-  const url = opts.windowID
-    ? `/api/windows/${encodeURIComponent(opts.windowID)}/sessions`
-    : `/api/projects/${encodeURIComponent(projectName)}/sessions`;
-  try {
-    for (;;) {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) {
-        location.href = chatURL(data.window_id, body.mode !== "switch");
-        return;
-      }
-      if (res.status === 409 && data.choices) {
-        const mode = await chooseMode(data);
-        if (!mode) return;
-        if (mode === "switch" && data.primary) {
-          location.href = chatURL(data.primary.window_id, false);
-          return;
-        }
-        if (mode === "open" && data.starting) {
-          location.href = chatURL(data.starting.window_id, true);
-          return;
-        }
-        body = { ...body, mode };
-        continue;
-      }
-      await showDialog({ title: "Couldn't start session", text: data.error || `request failed (${res.status})`, actions: [{ label: "OK" }] });
-      return;
-    }
-  } finally {
-    if (button) { button.disabled = false; button.textContent = label; }
-  }
 }
 
 async function postJSON(path, body) {
@@ -176,22 +127,6 @@ async function moveSession(projectName, branch, sessionID, isLive, reload) {
     return;
   }
 }
-
-function chooseMode(conflict) {
-  const name = conflict.primary ? conflict.primary.window_name : "the primary window";
-  const options = {
-    open:    { label: "Open it", value: "open" },
-    switch:  { label: "Switch to running session", value: "switch" },
-    replace: { label: `Replace it (stops ${name})`, value: "replace", danger: true },
-    sibling: { label: "Run alongside", value: "sibling" },
-  };
-  return showDialog({
-    title: conflict.starting ? "A session is still starting here" : "A session is already running here",
-    text: conflict.error,
-    actions: [...conflict.choices.map((c) => options[c]).filter(Boolean), { label: "Cancel" }],
-  });
-}
-
 
 function relativeTime(iso) {
   const t = Date.parse(iso);

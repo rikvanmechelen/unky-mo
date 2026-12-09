@@ -59,14 +59,15 @@ function syncHeadline(view, now) {
 }
 
 // syncOthers: the checkout's other synced sessions, newest push first (as
-// the server sends them), with Pull for the ones newer elsewhere.
+// the server sends them): Pull for the ones newer elsewhere, Resume for the
+// ones here (startSession in the window's checkout).
 function syncOthers(view, now) {
   return ((view && view.sessions) || []).filter((s) => !s.live).map((s) => ({
     sessionId: s.sessionId,
     title: s.title || "Untitled session",
     meta: [s.host, syncAge(s.pushedAt, now)].filter(Boolean).join(" · "),
     state: s.state,
-    action: s.state === "behind" ? "pull" : null,
+    action: s.state === "behind" ? "pull" : s.state === "current" || s.state === "ahead" ? "resume" : null,
   }));
 }
 
@@ -196,6 +197,10 @@ function createSyncPanel(root, { onRail } = {}) {
             ]),
           ]);
           if (o.action === "pull") r.append(button("Pull", () => act("Pull", "POST", base() + "/pull", { sessionId: o.sessionId })));
+          if (o.action === "resume") {
+            const b = button("Resume", () => startSession(null, { resume_id: o.sessionId }, b, { windowID }), true);
+            r.append(b);
+          }
           parts.push(r);
         }
       }

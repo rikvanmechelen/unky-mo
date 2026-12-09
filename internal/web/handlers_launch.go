@@ -103,6 +103,9 @@ func (s *Server) handleWindowLaunch(w http.ResponseWriter, r *http.Request) {
 		Agent string `json:"agent"`
 		Mode  string `json:"mode"`
 		Focus bool   `json:"focus"`
+		// ResumeID resumes that session in the window's checkout (the chat
+		// page's Resume, e.g. after a sync pull), with launch's checks.
+		ResumeID string `json:"resume_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxSmallBody)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("invalid request body: %w", err))
@@ -153,7 +156,7 @@ func (s *Server) handleWindowLaunch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, fmt.Errorf("%s isn't one of %s's checkouts", row.Path, proj.Name))
 		return
 	}
-	s.launch(w, proj.Name, proj.Path, launchRequest{Branch: branch, Agent: body.Agent, Mode: body.Mode, Focus: body.Focus, CheckoutOnly: true})
+	s.launch(w, proj.Name, proj.Path, launchRequest{Branch: branch, ResumeID: body.ResumeID, Agent: body.Agent, Mode: body.Mode, Focus: body.Focus, CheckoutOnly: true})
 }
 
 // launch starts or resumes a session on the project at path, on req.Branch.
