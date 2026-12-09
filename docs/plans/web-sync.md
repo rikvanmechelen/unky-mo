@@ -189,7 +189,7 @@ Steps 4–7 all need "every synced session, and where it stands here", not just 
 - **Mapping a sync name to a checkout here**, the TUI's rule (`autoSyncPull`'s `pathFor`): `project` → that project's path (`ProjectLister`), `project@branch` → the worktree on that branch (`WorktreeReader.ListBranches`). No checkout → `elsewhere`. Cached per project with the worktree list's existing TTL.
 - **`GET /api/sync[?fetch=1]`** → `{configured, checkedAt, fetchError, entries: [{name, project, branch, sessionId, title, host, pushedAt, state, here: bool, windowId?}]}`, newest push first. `state` adds `elsewhere` to the per-window states; `windowId` is set when the session is live in a window here (from the state file), so the browser can link straight to its chat. ETag'd: unchanged answers are a 304.
 - `handleSyncStatus` (per window) becomes a filter over the same computation, so the states can't disagree between views.
-- Tests: the mapping (main checkout, a worktree, a branch with no worktree, a project that doesn't exist here), `elsewhere`, `windowId` for a live session, the shared rate limit (a fetch from either endpoint counts), the 304.
+- **Built** (`handleSyncAll`, `syncEntries`, `syncCheckouts`; the fetch and its limit shared through `syncSessions`). Tests: the mapping (main checkout, a worktree, a branch with no worktree, a project not on this machine), `elsewhere`, a missing local copy as `behind`, `windowId` for a live session, one fetch a minute across both endpoints, not set up. **Not done:** the ETag/304 and caching the branch list; each poll lists the branches of the projects that have synced sessions (one `git` call each), cheap enough for a 15 s poll.
 
 ### Step 3: resume from the chat page
 

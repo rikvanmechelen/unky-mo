@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strings"
 	gosync "sync"
 	"time"
 
@@ -94,35 +95,12 @@ func (s *Server) handleSyncStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	view.Configured = true
 
-	fetch := false
-	if r.URL.Query().Get("fetch") == "1" {
-		s.sync.mu.Lock()
-		if time.Since(s.sync.fetchedAt) >= syncFetchEvery && s.sync.busy.TryLock() {
-			fetch = true
-			s.sync.fetchedAt = time.Now()
-		}
-		s.sync.mu.Unlock()
-	}
-	metas, err := s.deps.Sync.Sessions(fetch)
-	if fetch {
-		s.sync.busy.Unlock()
-	}
+	metas, fetchErr, err := s.syncSessions(r.URL.Query().Get("fetch") == "1")
 	if err != nil {
-		if !fetch {
-			writeError(w, http.StatusBadGateway, err)
-			return
-		}
-		view.FetchError = err.Error()
-		if metas, err = s.deps.Sync.Sessions(false); err != nil {
-			writeError(w, http.StatusBadGateway, err)
-			return
-		}
+		writeError(w, http.StatusBadGateway, err)
+		return
 	}
-	s.sync.mu.Lock()
-	if !s.sync.fetchedAt.IsZero() {
-		view.CheckedAt = s.sync.fetchedAt.UTC().Format(time.RFC3339)
-	}
-	s.sync.mu.Unlock()
+	view.FetchError, view.CheckedAt = fetchErr, s.syncCheckedAt()
 
 	host := s.deps.Sync.Hostname()
 	for _, m := range metas {
@@ -145,6 +123,156 @@ func (s *Server) handleSyncStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	writeJSON(w, view)
+}
+
+// syncSessions lists the sync repo's sessions. wantFetch pulls the repo
+// first, at most once a minute whichever endpoint asks, and not while a
+// push or pull runs; a failed fetch still answers with what's here, its
+// error in fetchErr.
+func (s *Server) syncSessions(wantFetch bool) (metas []moSync.SessionMeta, fetchErr string, err error) {
+	fetch := false
+	if wantFetch {
+		s.sync.mu.Lock()
+		if time.Since(s.sync.fetchedAt) >= syncFetchEvery && s.sync.busy.TryLock() {
+			fetch = true
+			s.sync.fetchedAt = time.Now()
+		}
+		s.sync.mu.Unlock()
+	}
+	metas, err = s.deps.Sync.Sessions(fetch)
+	if fetch {
+		s.sync.busy.Unlock()
+		if err != nil {
+			fetchErr = err.Error()
+			metas, err = s.deps.Sync.Sessions(false)
+		}
+	}
+	return metas, fetchErr, err
+}
+
+// syncCheckedAt: when the remote was last fetched, "" if never.
+func (s *Server) syncCheckedAt() string {
+	s.sync.mu.Lock()
+	defer s.sync.mu.Unlock()
+	if s.sync.fetchedAt.IsZero() {
+		return ""
+	}
+	return s.sync.fetchedAt.UTC().Format(time.RFC3339)
+}
+
+type syncEntryView struct {
+	Name      string    `json:"name"`
+	Project   string    `json:"project"`
+	Branch    string    `json:"branch"`
+	SessionID string    `json:"sessionId"`
+	Title     string    `json:"title"`
+	Host      string    `json:"host"`
+	PushedAt  time.Time `json:"pushedAt"`
+	// State: as syncSessionView's, or "elsewhere": its checkout doesn't
+	// exist on this machine.
+	State    string `json:"state"`
+	Here     bool   `json:"here"`               // its checkout exists here
+	WindowID string `json:"windowId,omitempty"` // live in this window here
+	path     string // the checkout here
+}
+
+// syncCheckouts maps sync names to checkouts here, the TUI's rule
+// (autoSyncPull): "project" is the project's path, "project@branch" the
+// checkout of that branch. Only the projects named are looked at.
+func (s *Server) syncCheckouts(metas []moSync.SessionMeta) map[string]string {
+	out := map[string]string{}
+	if s.deps.Projects == nil {
+		return out
+	}
+	projects, err := s.deps.Projects.LoadProjects()
+	if err != nil {
+		return out
+	}
+	wanted := map[string]bool{}
+	for _, m := range metas {
+		p, _, _ := strings.Cut(m.ProjectName, "@")
+		wanted[p] = true
+	}
+	for _, p := range projects {
+		if !wanted[p.Name] {
+			continue
+		}
+		out[p.Name] = p.Path
+		if s.deps.Worktrees == nil {
+			continue
+		}
+		branches, err := s.deps.Worktrees.ListBranches(p.Path)
+		if err != nil {
+			continue
+		}
+		for _, b := range branches {
+			if path := checkoutPath(p.Path, b); path != "" {
+				out[p.Name+"@"+b.Name] = path
+			}
+		}
+	}
+	return out
+}
+
+// syncEntries is every synced session and where it stands here, newest
+// push first.
+func (s *Server) syncEntries(metas []moSync.SessionMeta) []syncEntryView {
+	checkouts := s.syncCheckouts(metas)
+	live := map[string]string{} // session id -> window id
+	if s.deps.State != nil {
+		if st, err := s.deps.State.Read(); err == nil && st != nil {
+			for _, p := range st.Projects {
+				if p.SessionID != "" && p.WindowID != "" {
+					live[p.SessionID] = p.WindowID
+				}
+			}
+		}
+	}
+	host := s.deps.Sync.Hostname()
+	out := []syncEntryView{}
+	for _, m := range metas {
+		project, branch, _ := strings.Cut(m.ProjectName, "@")
+		e := syncEntryView{
+			Name: m.ProjectName, Project: project, Branch: branch, SessionID: m.SessionID,
+			Title: m.Title, Host: m.Hostname, PushedAt: m.PushedAt, WindowID: live[m.SessionID],
+		}
+		if path, ok := checkouts[m.ProjectName]; ok {
+			local, here := s.deps.Sync.Transcript(path, m.SessionID)
+			e.State, e.Here, e.path = syncEntryState(m, local, here, host), true, path
+		} else {
+			e.State = "elsewhere"
+		}
+		out = append(out, e)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].PushedAt.After(out[j].PushedAt) })
+	return out
+}
+
+// handleSyncAll is GET /api/sync: every synced session and where it stands
+// on this machine (the dashboard's column, the project page, the overview).
+func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Sync == nil {
+		http.NotFound(w, r)
+		return
+	}
+	view := struct {
+		Configured bool            `json:"configured"`
+		Entries    []syncEntryView `json:"entries"`
+		CheckedAt  string          `json:"checkedAt"`
+		FetchError string          `json:"fetchError,omitempty"`
+	}{Entries: []syncEntryView{}}
+	if !s.deps.Sync.Configured() {
+		writeJSON(w, view)
+		return
+	}
+	view.Configured = true
+	metas, fetchErr, err := s.syncSessions(r.URL.Query().Get("fetch") == "1")
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err)
+		return
+	}
+	view.Entries, view.FetchError, view.CheckedAt = s.syncEntries(metas), fetchErr, s.syncCheckedAt()
 	writeJSON(w, view)
 }
 

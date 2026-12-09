@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rvanmech/unky-mo/internal/project"
 	"github.com/rvanmech/unky-mo/internal/state"
 	moSync "github.com/rvanmech/unky-mo/internal/sync"
 	mock_web "github.com/rvanmech/unky-mo/internal/web/mocks"
@@ -236,5 +237,120 @@ func TestSyncPullRefusesTheLiveSession(t *testing.T) {
 	sy.EXPECT().Sessions(false).Return([]moSync.SessionMeta{meta("live-1", "unky-mo@feat/login", "gcp", syncPushedAt)}, nil).AnyTimes()
 	if rec := do(t, srv, http.MethodPost, "/api/sessions/@7/sync/pull", `{"sessionId":"live-1"}`); rec.Code != http.StatusConflict {
 		t.Errorf("want 409, got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// ── GET /api/sync: every synced session, and where it stands here ──────
+
+type syncAllBody struct {
+	Configured bool `json:"configured"`
+	Entries    []struct {
+		Name      string `json:"name"`
+		Project   string `json:"project"`
+		Branch    string `json:"branch"`
+		SessionID string `json:"sessionId"`
+		State     string `json:"state"`
+		Here      bool   `json:"here"`
+		WindowID  string `json:"windowId"`
+	} `json:"entries"`
+	CheckedAt string `json:"checkedAt"`
+}
+
+// syncAllFixture: project unky-mo at /ws/unky-mo (main checkout on main,
+// a worktree for feat/login, a branch feat/old with no checkout), and
+// window @7 running live-1 in the worktree.
+func syncAllFixture(t *testing.T) (*Server, *mock_web.MockSyncer) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	st := mock_web.NewMockStateReader(ctrl)
+	st.EXPECT().Read().Return(&state.StateFile{Projects: []state.ProjectState{syncWindow, syncNoSess}}, nil).AnyTimes()
+	pl := mock_web.NewMockProjectLister(ctrl)
+	pl.EXPECT().LoadProjects().Return([]project.Project{{Name: "unky-mo", Path: "/ws/unky-mo"}}, nil).AnyTimes()
+	wt := mock_web.NewMockWorktreeReader(ctrl)
+	wt.EXPECT().ListBranches("/ws/unky-mo").Return([]project.Branch{
+		{Name: "main", IsMain: true},
+		{Name: "feat/login", WorktreePath: syncWindow.Path},
+		{Name: "feat/old"},
+	}, nil).AnyTimes()
+	sy := mock_web.NewMockSyncer(ctrl)
+	sy.EXPECT().Configured().Return(true).AnyTimes()
+	sy.EXPECT().Hostname().Return("laptop").AnyTimes()
+	return NewServer(Deps{State: st, Projects: pl, Worktrees: wt, Sync: sy}, 0, "test"), sy
+}
+
+func readSyncAll(t *testing.T, srv *Server, path string) syncAllBody {
+	t.Helper()
+	rec := do(t, srv, http.MethodGet, path, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s: %d %s", path, rec.Code, rec.Body)
+	}
+	var b syncAllBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestSyncAllMapsCheckouts(t *testing.T) {
+	srv, sy := syncAllFixture(t)
+	sy.EXPECT().Sessions(false).Return([]moSync.SessionMeta{
+		meta("main-1", "unky-mo", "laptop", syncPushedAt),              // the main checkout
+		meta("live-1", "unky-mo@feat/login", "laptop", syncPushedAt),   // the worktree, live in @7
+		meta("old-1", "unky-mo@feat/old", "gcp", syncPushedAt),         // a branch with no checkout here
+		meta("away-1", "elsewhere-proj@x", "gcp", syncPushedAt.Add(1)), // a project not on this machine
+	}, nil)
+	sy.EXPECT().Transcript("/ws/unky-mo", "main-1").Return(syncPushedAt.Add(-time.Hour), true)
+	sy.EXPECT().Transcript(syncWindow.Path, "live-1").Return(syncPushedAt.Add(time.Hour), true)
+	b := readSyncAll(t, srv, "/api/sync")
+	got := map[string]string{}
+	for _, e := range b.Entries {
+		got[e.SessionID] = fmt.Sprintf("%s here=%v win=%s %s|%s", e.State, e.Here, e.WindowID, e.Project, e.Branch)
+	}
+	want := map[string]string{
+		"main-1": "current here=true win= unky-mo|",
+		"live-1": "ahead here=true win=@7 unky-mo|feat/login",
+		"old-1":  "elsewhere here=false win= unky-mo|feat/old",
+		"away-1": "elsewhere here=false win= elsewhere-proj|x",
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("entries:\n got %v\nwant %v", got, want)
+	}
+	if b.Entries[0].SessionID != "away-1" {
+		t.Errorf("newest push first: %s", b.Entries[0].SessionID)
+	}
+}
+
+// A checkout here without the transcript: behind (pull it).
+func TestSyncAllMissingHereIsBehind(t *testing.T) {
+	srv, sy := syncAllFixture(t)
+	sy.EXPECT().Sessions(false).Return([]moSync.SessionMeta{meta("main-2", "unky-mo", "gcp", syncPushedAt)}, nil)
+	sy.EXPECT().Transcript("/ws/unky-mo", "main-2").Return(time.Time{}, false)
+	b := readSyncAll(t, srv, "/api/sync")
+	if len(b.Entries) != 1 || b.Entries[0].State != "behind" || !b.Entries[0].Here {
+		t.Errorf("got %+v", b.Entries)
+	}
+}
+
+// One fetch a minute, whichever endpoint asks.
+func TestSyncAllSharesTheFetchLimit(t *testing.T) {
+	srv, sy := syncAllFixture(t)
+	sy.EXPECT().Transcript(gomock.Any(), gomock.Any()).Return(time.Time{}, false).AnyTimes()
+	gomock.InOrder(
+		sy.EXPECT().Sessions(true).Return(nil, nil),
+		sy.EXPECT().Sessions(false).Return(nil, nil),
+	)
+	if b := readSyncAll(t, srv, "/api/sync?fetch=1"); b.CheckedAt == "" {
+		t.Error("no checkedAt after a fetch")
+	}
+	readSync(t, srv, "/api/sessions/@7/sync?fetch=1")
+}
+
+func TestSyncAllNotConfigured(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	sy := mock_web.NewMockSyncer(ctrl)
+	sy.EXPECT().Configured().Return(false).AnyTimes()
+	srv := NewServer(Deps{Sync: sy}, 0, "test")
+	if b := readSyncAll(t, srv, "/api/sync"); b.Configured || len(b.Entries) != 0 {
+		t.Errorf("got %+v", b)
 	}
 }

@@ -182,6 +182,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/sessions/{windowID}/attachments/{id}", s.handleDeleteAttachment)
 	s.mux.HandleFunc("DELETE /api/sessions/{windowID}", s.handleStopSession)
 	s.mux.HandleFunc("GET /api/sessions/{windowID}/sync", s.handleSyncStatus)
+	s.mux.HandleFunc("GET /api/sync", s.handleSyncAll)
 	s.mux.HandleFunc("POST /api/sessions/{windowID}/sync", s.handleSyncPush)
 	s.mux.HandleFunc("POST /api/sessions/{windowID}/sync/pull", s.handleSyncPull)
 	s.mux.HandleFunc("GET /api/agents", s.handleAgents)
