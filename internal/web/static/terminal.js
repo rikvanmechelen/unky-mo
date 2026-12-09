@@ -6,11 +6,13 @@
 // capture-pane (nothing is attached; a parked terminal is resized to this view,
 // see syncSize).
 //
-// Input has two modes. Live (the default with a keyboard): every keystroke
-// goes straight to the shell, so its own Tab completion, suggestions and
-// history search work, and each keystroke's answer is the screen right
-// after it. Line (the default on touch devices): a text box sends one line
-// at a time, plus a Ctrl-C button.
+// Input has two modes. Live (the default, also on touch screens, with a
+// row of Esc/Tab/Ctrl/arrow keys): every keystroke goes straight to the
+// shell, so its own Tab completion, suggestions and history search work,
+// and each keystroke's answer is the screen right after it. Line: a text
+// box sends one line at a time, plus a Ctrl-C button. On a phone the
+// drawer keeps itself above the keyboard (keepInView) and the cursor in
+// view (followCursor); see the "Phones" helpers below.
 // Uses el() from common.js.
 
 const TERM_LIST_MS = 3000;
@@ -43,6 +45,7 @@ const TERM_LIVE_KEY = "mo.termLive";
 // The output's height, set by dragging the drawer's top edge.
 const TERM_HEIGHT_KEY = "mo.termHeight";
 const TERM_HEIGHT_DEFAULT = 240;
+const TERM_FONT_PX = 12; // .term-drawer__output's font size (style.css)
 const TERM_HEIGHT_MIN = 80;
 const TERM_TRANSCRIPT_MIN = 120; // the transcript keeps at least this much
 // A parked terminal is sized to the drawer (columns for the width; rows
@@ -87,6 +90,65 @@ function liveKeyName(e) {
     return ".,<>/?_-".includes(e.key) && e.key.length === 1 ? "M-" + e.key : null;
   }
   return null;
+}
+
+// ── Phones ────────────────────────────────────────────────────────────
+// The live terminal's keyboard is a hidden textarea. It always holds
+// SINK_PAD, so a phone keyboard has something to delete: Android keyboards
+// often send no key event for Backspace, only the deletion, and none at all
+// in an empty field.
+const SINK_PAD = "\u00a0";
+
+// sinkInput turns the textarea's value after an input event into
+// keystrokes: text typed after the pad, Enter for a line break (a keyboard
+// that types it rather than sending a key), Backspace for the pad deleted.
+function sinkInput(value) {
+  if (value === "") return [{ key: "BSpace" }];
+  const typed = value.startsWith(SINK_PAD) ? value.slice(SINK_PAD.length) : value;
+  const out = [];
+  typed.split(/\r\n|\r|\n/).forEach((part, i) => {
+    if (i > 0) out.push({ key: "Enter" });
+    if (part) out.push({ text: part });
+  });
+  return out;
+}
+
+// keyboardScroll is how far to scroll the page so the box top..bottom (the
+// terminal, viewport coordinates) sits in the visible part (the visual
+// viewport, which a phone keyboard shrinks). The bottom, where the prompt
+// and the keys row are, wins when it doesn't fit.
+function keyboardScroll({ top, bottom, vvTop, vvHeight }) {
+  const vvBottom = vvTop + vvHeight;
+  if (bottom > vvBottom) return Math.round(bottom - vvBottom);
+  if (top < vvTop) return Math.round(top - vvTop);
+  return 0;
+}
+
+// scrollToShow is the scroll position that shows start..end (offsets in a
+// scrolling box whose visible size is view), moving as little as it can.
+function scrollToShow({ start, end, scroll, view, margin }) {
+  if (start - margin < scroll) return Math.max(0, start - margin);
+  if (end + margin > scroll + view) return end + margin - view;
+  return scroll;
+}
+
+// fitFontSize is the font size that fits a pane of cols columns into width
+// pixels, for a pane that keeps its own size (Claude's, or one a terminal
+// shows): null when it fits at fontSize already, never below 7px (then it
+// scrolls sideways).
+function fitFontSize({ cols, width, fontSize, charWidth }) {
+  if (!(cols > 0) || !(charWidth > 0) || cols * charWidth <= width) return null;
+  const ratio = charWidth / fontSize;
+  return Math.max(7, Math.floor((width / cols / ratio) * 10) / 10);
+}
+
+// keepRows: while typing on a touch screen, the keyboard takes the room,
+// not a real resize. Keep the rows the terminal has, so the program in it
+// doesn't redraw each time the keyboard opens and closes; the cursor is
+// kept in view by scrolling instead.
+function keepRows(size, prev, typing) {
+  if (typing && prev && size.cols === prev.cols && size.rows < prev.rows) return { cols: size.cols, rows: prev.rows };
+  return size;
 }
 
 // ANSI colours 0-15, then the 6x6x6 cube and the gray ramp of 256 colours.
@@ -323,9 +385,10 @@ function createTerminalDrawer(root, opts = {}) {
   // The live terminal's keyboard: an offscreen textarea, so typed text
   // (any layout, IME or phone keyboard) arrives through its input event.
   const sink = el("textarea", {
-    class: "term-drawer__sink", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
-    "aria-label": "Terminal (keys go straight to the shell)",
+    class: "term-drawer__sink", autocomplete: "off", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+    enterkeyhint: "enter", rows: "1", "aria-label": "Terminal (keys go straight to the shell)",
   });
+  sink.value = SINK_PAD;
   const hintEl = el("div", {
     class: "term-drawer__hint",
     text: "Keys go straight to the shell: Tab completes, ↑ and Ctrl-R search history. Select text to copy.",
@@ -454,7 +517,7 @@ function createTerminalDrawer(root, opts = {}) {
     body.hidden = !open || !any;
     if (full && body.hidden) setFull(false);
     fullBtn.hidden = !any;
-    fullBtn.textContent = full ? "Exit full screen" : "Full screen";
+    fullBtn.textContent = full ? (window.matchMedia("(max-width: 600px)").matches ? "Exit" : "Exit full screen") : "Full screen";
     fullBtn.title = full ? "Back to the page (Esc when the terminal doesn't have the keyboard)" : "Fill the window with the terminal";
     fullBtn.setAttribute("aria-pressed", String(full));
     handle.hidden = body.hidden || full;
@@ -476,7 +539,12 @@ function createTerminalDrawer(root, opts = {}) {
     outputEl.classList.toggle("is-wrap", isShell(selected));
     closeBtn.hidden = !writable || isTUI(selected); // quit mo with its own keys
     liveBtn.hidden = !writable;
-    liveBtn.textContent = live ? "Line input" : "Live keys";
+    const narrow = window.matchMedia("(max-width: 600px)").matches;
+    liveBtn.textContent = live ? (narrow ? "Line" : "Line input") : (narrow ? "Live" : "Live keys");
+    newBtn.textContent = narrow ? "+" : "New terminal";
+    newBtn.setAttribute("aria-label", "New terminal");
+    backBtn.textContent = narrow ? "Back" : "Back to mo";
+    chatLink.textContent = narrow ? "Chat" : "Open chat";
     syncSize();
   }
 
@@ -536,7 +604,8 @@ function createTerminalDrawer(root, opts = {}) {
   function gridSize() {
     const cs = getComputedStyle(outputEl);
     const charW = probe.getBoundingClientRect().width / 40;
-    const lineH = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.6;
+    // The probe's line, not the output's: fitPane may have scaled the output.
+    const lineH = probe.getBoundingClientRect().height || TERM_FONT_PX * 1.6;
     const w = outputEl.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
     const h = outputEl.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
     if (!(charW > 0) || !(w > 0)) return null;
@@ -559,10 +628,14 @@ function createTerminalDrawer(root, opts = {}) {
   const sizeKey = (pane) => `${windowID}/${pane}/${(terminals.find((t) => t.id === pane) || {}).visible ? "v" : ""}`;
   async function syncSize() {
     if (!windowID || !available || !open || body.hidden || !selected || isShell(selected)) return;
+    if (isTUI(selected) && tuiTab(tuiView).away) return; // Claude's pane: never resized from here
     const g = gen, pane = selected;
-    const size = gridSize();
-    if (!size || size.cols < 20) return;
-    const key = sizeKey(pane), want = `${size.cols}x${size.rows}`;
+    const key = sizeKey(pane);
+    const last = (sentSize.get(key) || "").split("x").map(Number);
+    const measured = gridSize();
+    if (!measured || measured.cols < 20) return;
+    const size = keepRows(measured, last.length === 2 ? { cols: last[0], rows: last[1] } : null, coarse() && typing());
+    const want = `${size.cols}x${size.rows}`;
     if (sentSize.get(key) === want) return;
     sentSize.set(key, want);
     try {
@@ -620,7 +693,7 @@ function createTerminalDrawer(root, opts = {}) {
 
   // A smaller window takes room back from the drawer; a larger one gives
   // the stored height back.
-  window.addEventListener("resize", () => { if (!body.hidden) applyHeight(height); syncSizeSoon(); });
+  window.addEventListener("resize", () => { if (!body.hidden) applyHeight(height); syncSizeSoon(); keepInViewSoon(); });
 
   function showScreen(screen) {
     lastScreen = screen;
@@ -630,8 +703,39 @@ function createTerminalDrawer(root, opts = {}) {
     // Follow new output only if already scrolled to the bottom.
     const pinned = outputEl.scrollHeight - outputEl.scrollTop - outputEl.clientHeight < 24;
     lastOutput = key;
+    fitPane(screen);
     outputEl.replaceChildren(renderScreen(screen, showCursor));
     if (pinned) outputEl.scrollTop = outputEl.scrollHeight;
+    if (document.activeElement === sink) followCursor();
+  }
+
+  // keepsSize: the selected pane keeps its own size (resizing it from here
+  // is refused): a session's Claude pane in the mo tab, or a terminal a
+  // tmux window shows.
+  const keepsSize = (pane) => (isTUI(pane) && tuiTab(tuiView).away) || !!(terminals.find((t) => t.id === pane) || {}).visible;
+
+  // fitPane shrinks the font for such a pane when it's wider than the view
+  // (fitFontSize), so its lines aren't cut off on a phone.
+  function fitPane(screen) {
+    let size = null;
+    if (keepsSize(selected) && screen && screen.cols) {
+      const cs = getComputedStyle(outputEl);
+      const width = outputEl.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      size = fitFontSize({ cols: screen.cols, width, fontSize: TERM_FONT_PX, charWidth: probe.getBoundingClientRect().width / 40 });
+    }
+    outputEl.style.fontSize = size ? `${size}px` : "";
+  }
+
+  // followCursor keeps the cursor in view while typing: a program that
+  // draws the whole screen (a TUI, Claude Code) may have it anywhere, and
+  // the keyboard leaves only part of the rows visible.
+  function followCursor() {
+    const c = outputEl.querySelector(".term-cursor");
+    if (!c) return;
+    const o = outputEl.getBoundingClientRect(), r = c.getBoundingClientRect();
+    const lineH = r.height || 19;
+    outputEl.scrollTop = scrollToShow({ start: r.top - o.top + outputEl.scrollTop, end: r.bottom - o.top + outputEl.scrollTop, scroll: outputEl.scrollTop, view: outputEl.clientHeight, margin: lineH });
+    outputEl.scrollLeft = scrollToShow({ start: r.left - o.left + outputEl.scrollLeft, end: r.right - o.left + outputEl.scrollLeft, scroll: outputEl.scrollLeft, view: outputEl.clientWidth, margin: r.width * 4 });
   }
 
   // queueKeys adds live keystrokes and sends them; while a batch is in
@@ -681,7 +785,9 @@ function createTerminalDrawer(root, opts = {}) {
   function setTUIView(tui) {
     const was = JSON.stringify(tuiView);
     tuiView = tui || null;
-    if (JSON.stringify(tuiView) !== was) render();
+    if (JSON.stringify(tuiView) === was) return;
+    lastOutput = null; // draw again, fitted for the new window
+    render();
   }
 
   // inputPath is where keys, a line or Ctrl-C go; the mo tab names the
@@ -755,8 +861,10 @@ function createTerminalDrawer(root, opts = {}) {
       // A keystroke answered meanwhile carries a newer screen.
       if (g !== gen || pane !== selected || seq !== outSeq || sending) return;
       if (!isShell(pane)) {
-        showScreen(data);
+        // The window in front first: it decides how the screen is drawn
+        // (a session's Claude pane keeps its size, fitPane).
         if (isTUI(pane)) setTUIView(data.tui);
+        showScreen(data);
         return;
       }
       if (data.text === lastOutput) return;
@@ -794,17 +902,26 @@ function createTerminalDrawer(root, opts = {}) {
     e.stopPropagation(); // e.g. Ctrl-P is the shell's, not quick open's
     queueKeys([{ key }]);
   });
+  // The textarea keeps SINK_PAD with the caret after it (sinkInput).
+  function resetSink() {
+    sink.value = SINK_PAD;
+    try { sink.setSelectionRange(SINK_PAD.length, SINK_PAD.length); } catch {}
+  }
+  function fromSink() {
+    const items = sinkInput(sink.value);
+    resetSink();
+    const keys = [];
+    for (const it of items) {
+      if (it.text) keys.push(...withCtrl(it.text));
+      else { setCtrl(false); keys.push(it); }
+    }
+    if (keys.length) queueKeys(keys);
+  }
   sink.addEventListener("input", (e) => {
     if (e.isComposing) return;
-    const text = sink.value.replace(/[\r\n]/g, "");
-    sink.value = "";
-    if (text) queueKeys(withCtrl(text));
+    fromSink();
   });
-  sink.addEventListener("compositionend", () => {
-    const text = sink.value.replace(/[\r\n]/g, "");
-    sink.value = "";
-    if (text) queueKeys(withCtrl(text));
-  });
+  sink.addEventListener("compositionend", fromSink);
 
   function setCtrl(on) {
     ctrlArmed = on;
@@ -845,7 +962,8 @@ function createTerminalDrawer(root, opts = {}) {
   });
   // The cursor is solid while the terminal has the keyboard, hollow otherwise.
   const redraw = () => { if (lastScreen && !isShell(selected)) showScreen(lastScreen); };
-  sink.addEventListener("focus", () => { outputEl.classList.add("is-focused"); redraw(); });
+  sink.addEventListener("focus", () => { resetSink(); outputEl.classList.add("is-focused"); redraw(); keepInViewSoon(); });
+  input.addEventListener("focus", keepInViewSoon);
   sink.addEventListener("blur", () => { outputEl.classList.remove("is-focused"); redraw(); });
   // A click in the output gives the live terminal the keyboard, unless it
   // selected text (to copy) or opened a link.
@@ -944,6 +1062,27 @@ function createTerminalDrawer(root, opts = {}) {
     }
   });
 
+  // A phone keyboard covers the bottom of the page. While the terminal has
+  // the keyboard, the page scrolls so the drawer (its prompt and keys row)
+  // sits just above it, once, rather than the browser jumping to the hidden
+  // textarea on the first keystroke. Full screen fits itself (fitViewport).
+  const coarse = () => window.matchMedia("(pointer: coarse)").matches;
+  const typing = () => document.activeElement === sink || document.activeElement === input;
+  function keepInView() {
+    // The keyboard took rows from the output: keep the cursor among those left.
+    if (document.activeElement === sink && !body.hidden) followCursor();
+    if (full || !coarse() || !typing() || body.hidden) return;
+    const vv = window.visualViewport;
+    const r = root.getBoundingClientRect();
+    const dy = keyboardScroll({ top: r.top, bottom: r.bottom, vvTop: vv ? vv.offsetTop : 0, vvHeight: vv ? vv.height : window.innerHeight });
+    if (dy) window.scrollBy(0, dy);
+  }
+  let keepTimer = null;
+  function keepInViewSoon() {
+    clearTimeout(keepTimer);
+    keepTimer = setTimeout(keepInView, 60);
+  }
+
   // Full screen: the drawer covers the page (position: fixed), the output
   // takes all the room, and the parked terminal is resized to it. Its height
   // follows the visual viewport, so a phone's keyboard doesn't cover the
@@ -966,7 +1105,7 @@ function createTerminalDrawer(root, opts = {}) {
     fitViewport();
   }
   if (window.visualViewport) {
-    window.visualViewport.addEventListener("resize", () => { fitViewport(); syncSizeSoon(); });
+    window.visualViewport.addEventListener("resize", () => { fitViewport(); syncSizeSoon(); keepInViewSoon(); });
     window.visualViewport.addEventListener("scroll", fitViewport);
   }
 
@@ -1039,5 +1178,5 @@ function createTerminalDrawer(root, opts = {}) {
 }
 
 if (typeof module === "object" && module.exports) {
-  module.exports = { termLinks, screenLinks, tuiTab, tuiInputPath };
+  module.exports = { termLinks, screenLinks, tuiTab, tuiInputPath, SINK_PAD, sinkInput, keyboardScroll, scrollToShow, fitFontSize, keepRows };
 }

@@ -1381,9 +1381,15 @@ html.has-term-fullscreen, html.has-term-fullscreen body { overflow: hidden; }
 .term-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .term-drawer__output.is-focused .term-cursor { background: var(--term-fg); color: var(--term-bg); outline: 0; }
 /* Offscreen: measures one character cell for terminal.js. */
-.term-drawer__probe { position: absolute; left: -9999px; top: 0; visibility: hidden; font-family: var(--font-mono); font-size: 12px; white-space: pre; pointer-events: none; }
-/* Offscreen but focusable: the live terminal's keyboard. */
-.term-drawer__sink { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+.term-drawer__probe { position: absolute; left: -9999px; top: 0; visibility: hidden; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; white-space: pre; pointer-events: none; }
+/* Invisible but focusable: the live terminal's keyboard. At the drawer's
+   bottom, inside it, so a browser bringing it into view (a phone keyboard
+   opening) shows the prompt and keys row rather than jumping elsewhere; 16px,
+   or iOS zooms the page in when it takes focus. */
+.term-drawer__sink {
+  position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0;
+  margin: 0; padding: 0; border: 0; resize: none; overflow: hidden; font-size: 16px; caret-color: transparent; pointer-events: none;
+}
 .term-drawer__hint {
   border-top: 1px solid var(--term-line); padding: 0 16px; height: 28px; line-height: 28px;
   font-family: var(--font-sans); font-size: 11px; color: var(--term-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -1402,6 +1408,8 @@ html.has-term-fullscreen, html.has-term-fullscreen body { overflow: hidden; }
 @media (pointer: coarse) {
   .term-drawer__keys:not([hidden]) { display: flex; }
   .term-drawer__hint { display: none; }
+  /* Under 16px, iOS zooms the page in when the box takes focus. */
+  .term-drawer__input { font-size: 16px; }
 }
 .term-drawer__line { display: flex; align-items: center; border-top: 1px solid var(--term-line); height: 36px; }
 .term-drawer__line[hidden] { display: none; }
