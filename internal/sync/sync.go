@@ -86,7 +86,9 @@ func Push(projectName, projectPath, syncDir, sessionID string) error {
 	}
 	title := claude.SessionTitle(srcJSONL)
 
-	dirHash := DirHash(key, projectName)
+	// Each session has a directory of its own, so a second session in a
+	// checkout doesn't replace the first (sessionDir).
+	dirHash := sessionDir(key, projectName, sessionID)
 	projectDir := filepath.Join(syncDir, dirHash)
 	if err := os.MkdirAll(projectDir, 0755); err != nil {
 		return err
@@ -104,16 +106,17 @@ func Push(projectName, projectPath, syncDir, sessionID string) error {
 		Hostname:    hostname,
 		PushedAt:    time.Now(),
 	}
-	metaBytes, err := json.Marshal(meta)
-	if err != nil {
+	if err := writeMeta(key, projectDir, dirHash, meta); err != nil {
 		return err
 	}
-	envelope, err := Encrypt(key, metaBytes, adMeta(dirHash))
-	if err != nil {
-		return fmt.Errorf("encrypt meta: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(projectDir, metaFilename), envelope, 0644); err != nil {
-		return err
+	// The same session in the old one-per-checkout directory moves here.
+	// That directory holding another session is left alone: it's that
+	// session's only copy.
+	legacy := DirHash(key, projectName)
+	if old, err := readMeta(key, filepath.Join(syncDir, legacy), legacy); err == nil && old.SessionID == sessionID {
+		if err := os.RemoveAll(filepath.Join(syncDir, legacy)); err != nil {
+			return err
+		}
 	}
 
 	// Remove any stray files (legacy plaintext, old session IDs) inside this
@@ -143,47 +146,79 @@ func Push(projectName, projectPath, syncDir, sessionID string) error {
 	return nil
 }
 
-// Pull fetches a project's session from the sync repo and copies it into the
+// Pull fetches a checkout's newest synced session (by push time) into the
 // local Claude projects directory for localProjectPath.
 func Pull(projectName, localProjectPath, syncDir string) (*SessionMeta, error) {
-	if err := ensureRepo(syncDir); err != nil {
+	key, entries, err := fetchEntries(syncDir)
+	if err != nil {
 		return nil, err
+	}
+	var best *entry
+	for i := range entries {
+		e := &entries[i]
+		if e.meta.ProjectName == projectName && (best == nil || e.meta.PushedAt.After(best.meta.PushedAt)) {
+			best = e
+		}
+	}
+	if best == nil {
+		return nil, fmt.Errorf("no synced session for %s", projectName)
+	}
+	return pullEntry(key, syncDir, *best, localProjectPath)
+}
+
+// PullSession fetches one synced session of a checkout (its sync name and
+// session id, as listed) into the local Claude projects directory for
+// localProjectPath.
+func PullSession(syncDir, projectName, sessionID, localProjectPath string) (*SessionMeta, error) {
+	key, entries, err := fetchEntries(syncDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.meta.ProjectName == projectName && e.meta.SessionID == sessionID {
+			return pullEntry(key, syncDir, e, localProjectPath)
+		}
+	}
+	return nil, fmt.Errorf("no synced session %s for %s", sessionID, projectName)
+}
+
+// fetchEntries pulls the sync repo and reads every entry.
+func fetchEntries(syncDir string) (Key, []entry, error) {
+	if err := ensureRepo(syncDir); err != nil {
+		return Key{}, nil, err
 	}
 	key, err := LoadKey()
 	if err != nil {
-		return nil, err
+		return Key{}, nil, err
 	}
 	if err := gitRun(syncDir, "pull"); err != nil {
-		return nil, fmt.Errorf("git pull: %w", err)
+		return Key{}, nil, fmt.Errorf("git pull: %w", err)
 	}
+	entries, err := readAllEntries(key, syncDir)
+	return key, entries, err
+}
 
-	dirHash := DirHash(key, projectName)
-	projectDir := filepath.Join(syncDir, dirHash)
-	if _, err := os.Stat(projectDir); err != nil {
-		return nil, fmt.Errorf("no synced session for %s", projectName)
+// pullEntry decrypts one entry's transcript into the Claude projects
+// directory for localProjectPath, unless the copy there changed after the
+// push (localNewer).
+func pullEntry(key Key, syncDir string, e entry, localProjectPath string) (*SessionMeta, error) {
+	meta := e.meta
+	if !sessionIDRe.MatchString(meta.SessionID) {
+		return nil, fmt.Errorf("bad session id %q in the sync repo", meta.SessionID)
 	}
-
-	meta, err := readMeta(key, projectDir, dirHash)
-	if err != nil {
-		return nil, err
-	}
-
 	dstDir := claude.ProjectsDirForPath(localProjectPath)
 	if err := os.MkdirAll(dstDir, 0755); err != nil {
 		return nil, err
-	}
-	if !sessionIDRe.MatchString(meta.SessionID) {
-		return nil, fmt.Errorf("bad session id %q in the sync repo", meta.SessionID)
 	}
 	dstJSONL := filepath.Join(dstDir, meta.SessionID+".jsonl")
 	if localNewer(dstJSONL, meta.PushedAt) {
 		return nil, fmt.Errorf("the local copy of %s changed after it was pushed; not overwriting it", meta.SessionID)
 	}
-	if err := DecryptFile(key, filepath.Join(projectDir, sessionFilename), dstJSONL, adSession(dirHash)); err != nil {
+	if err := DecryptFile(key, filepath.Join(syncDir, e.dir, sessionFilename), dstJSONL, adSession(e.dir)); err != nil {
 		return nil, fmt.Errorf("decrypt session: %w", err)
 	}
 	stampPulled(dstJSONL, meta.PushedAt)
-	return meta, nil
+	return &meta, nil
 }
 
 // List returns all available sessions in the sync repo.
@@ -239,52 +274,25 @@ func PullAll(syncDir string, resolve ProjectPathResolver) ([]PullResult, error) 
 		return nil, fmt.Errorf("git pull: %w", err)
 	}
 
-	entries, err := os.ReadDir(syncDir)
+	entries, err := readAllEntries(key, syncDir)
 	if err != nil {
 		return nil, err
 	}
 
 	var results []PullResult
 	for _, e := range entries {
-		if !e.IsDir() || !IsDirHash(e.Name()) {
-			continue
-		}
-		projectDir := filepath.Join(syncDir, e.Name())
-		meta, err := readMeta(key, projectDir, e.Name())
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "skipping %s: %v\n", e.Name(), err)
-			continue
-		}
-		res := PullResult{Meta: *meta}
-		dstPath := resolve(meta.ProjectName)
+		res := PullResult{Meta: e.meta}
+		dstPath := resolve(e.meta.ProjectName)
 		if dstPath == "" {
 			res.Skipped = "no local repo"
 			results = append(results, res)
 			continue
 		}
-		dstDir := claude.ProjectsDirForPath(dstPath)
-		if err := os.MkdirAll(dstDir, 0755); err != nil {
-			res.Skipped = fmt.Sprintf("mkdir: %v", err)
+		if _, err := pullEntry(key, syncDir, e, dstPath); err != nil {
+			res.Skipped = err.Error()
 			results = append(results, res)
 			continue
 		}
-		if !sessionIDRe.MatchString(meta.SessionID) {
-			res.Skipped = fmt.Sprintf("bad session id %q", meta.SessionID)
-			results = append(results, res)
-			continue
-		}
-		dstJSONL := filepath.Join(dstDir, meta.SessionID+".jsonl")
-		if localNewer(dstJSONL, meta.PushedAt) {
-			res.Skipped = "the local copy changed after it was pushed"
-			results = append(results, res)
-			continue
-		}
-		if err := DecryptFile(key, filepath.Join(projectDir, sessionFilename), dstJSONL, adSession(e.Name())); err != nil {
-			res.Skipped = fmt.Sprintf("decrypt: %v", err)
-			results = append(results, res)
-			continue
-		}
-		stampPulled(dstJSONL, meta.PushedAt)
 		res.Pulled = true
 		results = append(results, res)
 	}
@@ -576,27 +584,79 @@ func migrateUUIDPrefixed(projectDir string) bool {
 	return true
 }
 
+// entry is one synced session and the directory it's in.
+type entry struct {
+	meta SessionMeta
+	dir  string
+}
+
+// sessionDir names a session's directory in the sync repo: one per session,
+// so a checkout can have several. The old layout had one per checkout
+// (DirHash of the sync name); those directories are still read, and a
+// session in one moves to its own when it's pushed again (Push). Older mo
+// versions read the new directories too: same two files, same associated
+// data (the directory's name).
+func sessionDir(key Key, projectName, sessionID string) string {
+	return DirHash(key, projectName+"\x00"+sessionID)
+}
+
+func writeMeta(key Key, dir, dirHash string, meta SessionMeta) error {
+	metaBytes, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	envelope, err := Encrypt(key, metaBytes, adMeta(dirHash))
+	if err != nil {
+		return fmt.Errorf("encrypt meta: %w", err)
+	}
+	return os.WriteFile(filepath.Join(dir, metaFilename), envelope, 0644)
+}
+
 func readAllMeta(key Key, syncDir string) ([]SessionMeta, error) {
-	entries, err := os.ReadDir(syncDir)
+	entries, err := readAllEntries(key, syncDir)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SessionMeta, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.meta)
+	}
+	return out, nil
+}
+
+// readAllEntries reads every session in the sync repo. A session found in
+// both layouts (an older mo pushed it again into its checkout's directory)
+// is listed once: the newest push.
+func readAllEntries(key Key, syncDir string) ([]entry, error) {
+	dirs, err := os.ReadDir(syncDir)
 	if err != nil {
 		return nil, err
 	}
 	anyMigrated := false
-	var out []SessionMeta
-	for _, e := range entries {
-		if !e.IsDir() || !IsDirHash(e.Name()) {
+	var out []entry
+	index := map[string]int{} // sync name + session id -> position in out
+	for _, d := range dirs {
+		if !d.IsDir() || !IsDirHash(d.Name()) {
 			continue
 		}
-		projectDir := filepath.Join(syncDir, e.Name())
+		projectDir := filepath.Join(syncDir, d.Name())
 		if migrateUUIDPrefixed(projectDir) {
 			anyMigrated = true
 		}
-		meta, err := readMeta(key, projectDir, e.Name())
+		meta, err := readMeta(key, projectDir, d.Name())
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "skipping %s: %v\n", e.Name(), err)
+			fmt.Fprintf(os.Stderr, "skipping %s: %v\n", d.Name(), err)
 			continue
 		}
-		out = append(out, *meta)
+		k := meta.ProjectName + "\x00" + meta.SessionID
+		if i, ok := index[k]; ok {
+			if meta.PushedAt.After(out[i].meta.PushedAt) {
+				out[i] = entry{meta: *meta, dir: d.Name()}
+			}
+			continue
+		}
+		index[k] = len(out)
+		out = append(out, entry{meta: *meta, dir: d.Name()})
 	}
 	if anyMigrated {
 		// Stage + commit the renames so subsequent git-pull doesn't fail

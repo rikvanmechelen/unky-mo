@@ -112,8 +112,12 @@ func (m Model) autoSyncPull(projectName, projectPath string) tea.Cmd {
 			if !ok {
 				// Worktree doesn't exist locally — remember it so the detail
 				// view can surface a "pull + create worktree" action.
+				// A checkout can have several synced sessions: offer the
+				// newest.
 				branch := strings.TrimPrefix(s.ProjectName, prefix)
-				result.remoteOnly[branch] = s
+				if prev, ok := result.remoteOnly[branch]; !ok || s.PushedAt.After(prev.PushedAt) {
+					result.remoteOnly[branch] = s
+				}
 				continue
 			}
 			result.synced[s.SessionID] = s
@@ -122,7 +126,7 @@ func (m Model) autoSyncPull(projectName, projectPath string) tea.Cmd {
 			localDir := m.claude.ProjectsDirForPath(localPath)
 			jsonlPath := filepath.Join(localDir, s.SessionID+".jsonl")
 			if _, err := os.Stat(jsonlPath); os.IsNotExist(err) {
-				if _, err := moSync.Pull(s.ProjectName, localPath, syncDir); err != nil {
+				if _, err := moSync.PullSession(syncDir, s.ProjectName, s.SessionID, localPath); err != nil {
 					if result.err == nil {
 						result.err = fmt.Errorf("%s: %w", s.ProjectName, err)
 					}
@@ -282,7 +286,7 @@ func (m Model) pullRemoteSessionAndLaunch(branch string, meta moSync.SessionMeta
 			return statusMsgEvent(fmt.Sprintf("Worktree failed: %v", err))
 		}
 		syncDir := moSync.DefaultSyncDir()
-		if _, err := moSync.Pull(meta.ProjectName, wtPath, syncDir); err != nil {
+		if _, err := moSync.PullSession(syncDir, meta.ProjectName, meta.SessionID, wtPath); err != nil {
 			return statusMsgEvent(fmt.Sprintf("Pull failed: %v", err))
 		}
 		windowName := p.Name + "@" + branch

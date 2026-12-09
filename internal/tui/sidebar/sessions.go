@@ -173,9 +173,21 @@ func (m *Model) refreshSyncStatus() {
 	if err != nil {
 		return
 	}
+	// A checkout can have several synced sessions: the status is the live
+	// session's. It's only looked up when the checkout has any.
 	syncName := m.syncProjectName()
+	liveID, looked := "", false
 	for _, s := range sessions {
-		if s.ProjectName == syncName {
+		if s.ProjectName != syncName {
+			continue
+		}
+		if !looked {
+			looked = true
+			if live := m.claude.SessionForPath(m.windowPath); live != nil {
+				liveID = live.SessionID
+			}
+		}
+		if s.SessionID == liveID {
 			// Found a synced session — check if local JSONL is newer
 			localDir := m.claude.ProjectsDirForPath(m.windowPath)
 			localPath := localDir + "/" + s.SessionID + ".jsonl"
