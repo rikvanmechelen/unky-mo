@@ -234,7 +234,7 @@ h1, h2 {
 /* ── Sessions table ─────────────────────────────────────────── */
 .sessions-head, .session-row {
   display: grid;
-  grid-template-columns: 200px 3fr 2fr 4fr 3fr 280px;
+  grid-template-columns: 200px 3fr 2fr 4fr 72px 3fr 280px;
   column-gap: 24px;
   align-items: center;
 }
@@ -2349,3 +2349,14 @@ button.file-row.overview-file { padding: 3px 12px; }
 .handoff__meta { color: var(--ink-3); font-size: 13px; }
 .handoff .btn { display: inline-flex; align-items: center; text-decoration: none; }
 .sync-panel__continue { align-self: flex-start; }
+
+/* The Sessions table's sync column (app.js syncCellFor): the icon in its
+   state's colour (as on the chat view's rail) and a short age. */
+.session-sync { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ink-4); }
+.session-sync:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.session-sync:disabled { cursor: progress; opacity: 0.5; }
+.session-sync.is-current { color: var(--green); }
+.session-sync.is-ahead { color: var(--mode-auto); }
+.session-sync.is-behind { color: var(--blue); }
+.session-sync.is-unsynced { opacity: 0.6; }
+.session-sync__age { color: var(--ink-3); }

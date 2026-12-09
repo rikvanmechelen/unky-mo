@@ -117,6 +117,25 @@ function pendingHandoffs(view, dismissed) {
     .sort((a, b) => Date.parse(b.handoffAt || 0) - Date.parse(a.handoffAt || 0));
 }
 
+// syncCell: the dashboard Sessions table's sync column for one live
+// session (its GET /api/sync entry, or null when it was never synced):
+// the icon's state, a short age, the tooltip, and what a tap does ("push"
+// or "details"). null when sync isn't set up here.
+function syncCell(entry, configured, now) {
+  if (!configured) return null;
+  if (!entry) return { state: "unsynced", label: "", title: "Not synced: tap to sync it", action: "push" };
+  const age = syncAge(entry.pushedAt, now);
+  const label = age === "just now" ? "now" : age.replace(/ ago$/, "");
+  switch (entry.state) {
+    case "ahead":
+      return { state: "ahead", label, title: `Changed since it was synced ${age}: tap to sync it`, action: "push" };
+    case "behind":
+      return { state: "behind", label, title: `A newer copy from ${entry.host || "another machine"} is in the sync repo (${age}): stop this session to pull it`, action: "details" };
+    default:
+      return { state: "current", label, title: `Synced from ${entry.host || "this machine"}, ${age}`, action: "details" };
+  }
+}
+
 // syncIcon: two arrows, up and down (the TUI's ⇅), drawn so every font
 // shows it.
 function syncIcon() {
@@ -347,5 +366,5 @@ function createSyncPanel(root, { onRail } = {}) {
 }
 
 if (typeof module === "object" && module.exports) {
-  module.exports = { syncRail, syncHeadline, syncOthers, syncAge, appMachines, machineLabel, pendingHandoffs };
+  module.exports = { syncRail, syncHeadline, syncOthers, syncAge, appMachines, machineLabel, pendingHandoffs, syncCell };
 }

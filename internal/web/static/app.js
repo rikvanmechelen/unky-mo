@@ -161,7 +161,41 @@ function newSessionButton(p) {
   return [btn];
 }
 
+// syncView is the last GET /api/sync answer (pollSync): the Sessions
+// table's sync column and the hand-off banner. lastProjects lets a new sync
+// answer redraw the table without waiting for the next state poll.
+let syncView = null;
+let lastProjects = null;
+
+// syncCellFor draws the sync column's cell for a live session.
+function syncCellFor(p) {
+  const configured = !!(syncView && syncView.configured);
+  const entry = configured && p.session_id ? (syncView.entries || []).find((e) => e.sessionId === p.session_id) : null;
+  const cell = p.session_id && p.window_id ? syncCell(entry || null, configured, Date.now()) : null;
+  if (!cell) return el("span", { class: "session-row__sync" });
+  const b = el("button", { class: `session-sync is-${cell.state}`, type: "button", title: cell.title, "aria-label": `Sync: ${cell.title}` }, [
+    syncIcon(),
+    el("span", { class: "session-sync__age", text: cell.label }),
+  ]);
+  b.addEventListener("click", async () => {
+    if (cell.action === "details") {
+      const again = await showDialog({
+        title: cell.state === "behind" ? "A newer copy is in the sync repo" : "Synced",
+        text: cell.title,
+        actions: [{ label: "Close" }, ...(cell.state === "behind" ? [] : [{ label: "Sync again", value: true }])],
+      });
+      if (!again) return;
+    }
+    b.disabled = true;
+    const { res, data } = await postJSON(`/api/sessions/${encodeURIComponent(p.window_id)}/sync`, {});
+    if (!res.ok) showError("Couldn't sync", data, res);
+    await pollSync();
+  });
+  return el("span", { class: "session-row__sync" }, [b]);
+}
+
 function renderSessions(projects) {
+  lastProjects = projects;
   const body = document.getElementById("sessions-body");
   const count = document.getElementById("sessions-count");
   body.innerHTML = "";
@@ -179,6 +213,7 @@ function renderSessions(projects) {
       el("span", { class: "session-row__project", text: p.name }),
       el("span", { class: "session-row__window", text: p.window_name || "" }),
       el("span", { class: "session-row__branch", text: p.branch || "" }),
+      syncCellFor(p),
       el("span", { class: "session-row__note", text: sessionNote(p) }),
       el("span", { class: "session-row__action" }, p.window_id
         ? [
@@ -458,6 +493,8 @@ async function pollSync() {
   } catch {
     view = null; // sync not set up, or this server has no sync: no banner
   }
+  syncView = view;
+  if (lastProjects) renderSessions(lastProjects);
   renderHandoffs(view);
 }
 

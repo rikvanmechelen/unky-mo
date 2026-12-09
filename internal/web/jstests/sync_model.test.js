@@ -97,3 +97,17 @@ test("pendingHandoffs: sessions handed to this machine, not running here, not di
   assert.deepEqual(pendingHandoffs({ entries: view.entries }, []), [], "this machine unknown: none");
   assert.deepEqual(pendingHandoffs(null, []), []);
 });
+
+// ── The dashboard's Sessions column (step 5) ───────────────────────────
+const { syncCell } = require("../static/sync.js");
+
+test("syncCell: the icon, a short age and what a tap does", () => {
+  assert.equal(syncCell(null, false, NOW), null, "sync not set up: no cell");
+  assert.deepEqual(syncCell(null, true, NOW), { state: "unsynced", label: "", title: "Not synced: tap to sync it", action: "push" });
+  assert.deepEqual(syncCell({ state: "current", host: "laptop", pushedAt: at(120) }, true, NOW),
+    { state: "current", label: "2h", title: "Synced from laptop, 2h ago", action: "details" });
+  assert.deepEqual(syncCell({ state: "ahead", host: "laptop", pushedAt: at(5) }, true, NOW),
+    { state: "ahead", label: "5m", title: "Changed since it was synced 5m ago: tap to sync it", action: "push" });
+  assert.deepEqual(syncCell({ state: "behind", host: "gcp", pushedAt: at(0.1) }, true, NOW),
+    { state: "behind", label: "now", title: "A newer copy from gcp is in the sync repo (just now): stop this session to pull it", action: "details" });
+});

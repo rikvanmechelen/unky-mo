@@ -264,7 +264,7 @@ A hand-off is cleared by the next push of that session (from anywhere), or when 
 - Tapping it: **ahead** or never synced → push (`POST /api/sessions/{w}/sync`), with the button in its busy state; **current** → a small popover (pushed from where, when, "Sync again"); **behind** → the popover says to stop the session to pull, as the Files panel does.
 - Polled with the dashboard's state poll but at most every 15 s (local, cheap), and `?fetch=1` when the page comes to the front, at most every 2 minutes.
 - On a phone the column shrinks to the icon.
-- Tests (Node): the column's cell for each state, matching rows by session id. Headless: the column, a push from it.
+- **Built** (`syncCell` in `sync.js`, `syncCellFor` in `app.js`): never synced shows a faint icon (tap = sync), so the column only stays empty when sync isn't set up. The details are a dialog rather than a popover. Tests: `syncCell` for each state. Headless: the column on a synced session, its details dialog.
 
 ### Step 6: the project page
 
